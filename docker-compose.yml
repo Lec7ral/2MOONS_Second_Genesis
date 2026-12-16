@@ -1,0 +1,33 @@
+services:
+  postgres:
+    image: postgres:14-alpine
+    container_name: nova_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ok
+      POSTGRES_DB: 2moon_sg
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/schema.sql
+    networks:
+      - nova_network
+
+  redis:
+    image: redis:7-alpine
+    container_name: nova_redis
+    restart: always
+    ports:
+      - "6379:6379"
+    networks:
+      - nova_network
+
+networks:
+  nova_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+    driver: local

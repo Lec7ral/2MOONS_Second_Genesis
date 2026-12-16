@@ -1,0 +1,126 @@
+GDD y Arquitectura Técnica: Proyecto
+Modernización Exhaustiva de PBBG Estratégico
+(XNova/2Moons)
+1. Arquitectura Técnica y Plataforma (El "Cómo"
+Tecnológico)
+Para soportar miles de jugadores concurrentes sin cuellos de botella (el mayor problema del
+PHP clásico) y ofrecer una experiencia fluida, la infraestructura se rediseña por completo.
+1.1. Stack Tecnológico Seleccionado
+● Backend (Motor de Lógica): Go (Golang) o Elixir.
+○ Por qué: Los PBBGs requieren manejar decenas de miles de cronómetros (timers)
+simultáneos (vuelos, construcciones). Goroutines (Go) o procesos ligeros
+(Elixir/Erlang) manejan la concurrencia de forma nativa con un consumo ínfimo de
+CPU en comparación con el polling (refrescos) de PHP/Node.js clásico.
+● Frontend (Cliente): SvelteKit o React (Next.js).
+○ Por qué: Permite crear una Single Page Application (SPA). El usuario nunca
+recarga la página. Las transiciones entre "Visión General" e "Investigación" son
+instantáneas, mejorando radicalmente el UX.
+● Base de Datos Principal: PostgreSQL.
+○ Por qué: Integridad relacional estricta para economía, propiedad de planetas y
+estadísticas históricas. Soporte nativo para JSONB (útil para guardar perfiles de
+configuración flexibles).
+● Motor de Estado en Memoria: Redis.
+○ Por qué: Para el sistema de eventos ("Tick Engine"). Cuando una flota vuela (ej.
+tarda 45 min), el evento se almacena en Redis. Un "Worker" en Go lee de Redis los
+eventos próximos a expirar en los siguientes 5 segundos y ejecuta la resolución de
+batallas o entregas.
+1.2. Comunicación Cliente-Servidor
+● WebSockets (Tiempo Real):
+○ Cómo funciona: Al iniciar sesión, el cliente abre una conexión WebSocket. Todo
+cambio de recursos (metales por segundo), finalización de edificios, o alertas rojas
+(flota enemiga detectada) se "empuja" (Push) desde el servidor al cliente.
+○ Por qué: Elimina el "F5 (Refrescar) táctico". El jugador ve los radares actualizarse
+en vivo.1.3. Integración PWA (Progressive Web App) y Mobile
+● Cómo funciona: Uso de un manifest.json y Service Workers. La interfaz utilizará CSS
+Grid/Flexbox para colapsar los menús laterales en móviles.
+● Por qué: El 70% del juego PBBG moderno se juega en el móvil mientras se está en el
+trabajo/escuela. Debe ser instalable desde el navegador y enviar notificaciones Push
+nativas (ej. "¡Tu planeta principal está bajo ataque! Impacto en 15 minutos").
+2. Rediseño del Gameplay Loop y Balance (El "Qué" y
+"Por qué")
+El diseño soluciona el "síndrome de la semana 1" (dominio hardcore) estructurando la
+progresión de forma artificial pero justificada narrativamente.
+2.1. Las Eras Galácticas (Time-Gating)
+El Problema: El escalado exponencial. Un jugador hardcore en 3 días llega a Naves de
+Batalla, mientras el casual sigue en Cazas Ligeros. La Solución: Fases de servidor
+bloqueadas.
+● Era 1: Despertar (Días 1-14)
+○ Límite Tecnológico: Naves pesadas bloqueadas (Cruceros, Acorazados). Solo
+Colonizadores, Cargueros y Cazas Ligeros/Pesados.
+○ Límite de Infraestructura: Minas capadas al Nivel 25.
+○ Cómo se desbloquea la Era 2: Día 15 del servidor, O cuando la suma de puntos de
+todos los jugadores alcance un umbral (ej. 1,000,000 puntos globales).
+● Era 2: Conflicto (Días 15-40)
+○ Desbloqueos: Naves de línea, escudos pesados planetarios, alianzas de gran
+escala.
+○ Nueva Mecánica: Se abren las "Ruinas Antiguas" (Zonas PVE de alto riesgo).
+● Era 3: Supremacía (Días 41-60 - Endgame)
+○ Desbloqueos: Estrellas de la Muerte, Megaestructuras.
+Por qué funciona: Los hardcores llegarán al límite de la Era 1 rápido, pero no podrán
+sobrepasar a los demás en tecnología. Tendrán que invertir recursos excedentes en ayudar a
+su alianza o jugar al comercio, permitiendo que la "clase media" de jugadores los alcance antes
+de la siguiente fase.
+2.2. Economía y Sistema de "Energía Administrativa" (Stamina)
+El Problema: Granjeo infinito. Un jugador ataca 200 veces al día a jugadores inactivos o
+débiles. La Solución: Imposición de un coste de oportunidad al combate PVP.
+● Implementación: "Puntos de Comando" (PC).
+○ Regla base: Cada jugador recibe 10 PC diarios (acumulables hasta 30).
+○ Costo de Acciones:
+■ Atacar a otro jugador (PVP): -2 PC.
+■ Espiar a otro jugador: -0.5 PC (máximo 4 espionajes por coste 1 PC).
+■ Mover flotas propias (Despliegue/Transporte): 0 PC (Solo cuesta deuterio).■ Atacar PVE (Piratas): 0 PC.
+● Por qué: Obliga al jugador agresivo a elegir con cuidado sus objetivos PVP. No puede
+barrer un sistema solar entero. Protege a los novatos del asedio constante, derivando la
+agresividad del hardcore hacia el PVE o combates PVP de alto valor (guerras de
+alianzas).
+3. Contenido y Retención (Misiones y PVE)
+Para dar objetivos diarios más allá de "mirar números crecer".
+3.1. Motor PVE: "El Frente Fronterizo"
+● Qué es: Sistemas solares generados dinámicamente llenos de IA (Facción: Los
+Renegados).
+● Cómo funciona:
+○ En lugar de buscar inactivos, los jugadores envían "Radares de Profundidad" que
+revelan flotas IA de dificultad escalable (Nivel 1 al 50).
+○ El simulador de batalla funciona igual que el PVP, pero los Renegados dejan un
+botín único: "Aleaciones Extrañas" (material no minable).
+● Por qué: Convierte la energía ociosa del jugador en progresión segura y predecible, sin
+dañar la economía de otros jugadores.
+3.2. Sistema de Oficiales y Especialización
+● Qué es: Un árbol de talentos a nivel de cuenta, reemplazando el sistema antiguo donde
+todos los jugadores terminaban con las mismas estadísticas.
+● Cómo funciona: Al nivel 20 de cuenta (aprox. 1 semana de juego), eliges una Facción
+Interna:
+○ Gremio Minero: +20% producción base. Habilidad activa (CD 24h): Acelera la
+producción global un 50% por 2 horas.
+○ Alto Mando: Naves se construyen 15% más rápido. Habilidad activa (CD 24h):
+Oculta tu flota principal del radar enemigo durante 4 horas (perfecto para
+emboscadas).
+○ Liga Mercante: Puedes enviar recursos entre tus planetas sin naves de carga
+(teletransporte comercial con comisión del 5%).
+4. Resolución de Batallas y El "Endgame"
+4.1. Motor de Combate Optimizado
+● Problema Histórico: Las batallas de 2 millones de naves ligeras colapsaban el servidor
+PHP porque calculaba disparo por disparo de forma iterativa ineficiente.
+● Solución Matemática: Implementar combate estocástico o por "Escuadrones" en el
+backend. En Go, agrupamos (ej. 10,000 cazas = 1 Entidad de Batalla con multiplicador
+de daño/escudo). Esto reduce el tiempo de cálculo de 45 segundos a menos de 50
+milisegundos, manteniendo el resultado estadísticamente idéntico.4.2. El Objetivo Final (Victoria de Temporada)
+● Cómo funciona: En la Era 3, se desbloquea el "Sector Cero" en el centro de la galaxia.
+● Requisito: Las alianzas deben donar recursos masivos (miles de millones) para construir
+una "Antena Hiperespacial".
+● Fase de Asedio: Una vez construida, la antena tarda 5 días en calibrarse. Durante estos
+5 días, su ubicación es pública y CUALQUIER alianza puede atacarla para destruirla o
+robarla.
+● Resolución: Si la alianza defiende con éxito la antena, el servidor "estalla"
+narrativamente. Los ganadores reciben medallas cosméticas en su cuenta persistente y
+el servidor se reinicia 7 días después para una nueva Temporada.
+● Por qué: Le da un propósito a las flotas gigantes acumuladas durante meses. Fomenta
+diplomacia extrema y traiciones en el último momento. Evita los servidores "zombie" que
+duran 4 años con solo 10 jugadores vivos.
+5. Monetización (Ética y Moderna)
+El Pay-to-Win (comprar recursos) arruinó muchos PBBGs.
+● Suscripción "Cuenta Commander": Interfaz mejorada, colas de construcción más largas
+(+5 huecos), atajos tácticos, simulador de batallas integrado. Sin ventajas directas en
+combate.
+● Cosméticos (El futuro): Venta de "Skins" para planetas (ej. Planeta de Lava en lugar del
+estándar), avatares, o colores de láser personalizados en los reportes de batalla.
