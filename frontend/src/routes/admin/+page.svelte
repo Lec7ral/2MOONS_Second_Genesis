@@ -2,7 +2,18 @@
 	import { onMount } from 'svelte';
 	import { api, getToken, type AdminUser, type Me, type ServerSettings } from '$lib/api';
 
-	let tab = $state<'config' | 'users' | 'tools'>('config');
+	interface AdminMetrics {
+		system: { started_at: string; uptime_seconds: number; go_version: string; goroutines: number; heap_alloc_mb: number; sys_mem_mb: number };
+		users: { total: number; humans: number; npcs: number; online: number; banned: number };
+		world: { planets: number; moons: number; alliances: number; debris_metal: number; debris_crystal: number; ships_total: number; defenses_total: number; galaxies: { galaxy: number; planets: number; moons: number }[] };
+		fleets: { active: number; by_mission: Record<string, number> };
+		queues: { buildings: number; research: number; shipyard: number; pending_events: number };
+		economy: { metal: number; crystal: number; deuterium: number; darkmatter: number; alloys: number; metal_per_hour: number; crystal_per_hour: number; deuterium_per_hour: number };
+		social: { messages: number; reports: number; battle_hall: number; chat_messages: number; open_tickets: number };
+	}
+
+	let tab = $state<'metrics' | 'config' | 'users' | 'tools'>('metrics');
+	let metrics = $state<AdminMetrics | null>(null);
 	let settings = $state<ServerSettings | null>(null);
 	let modules = $state<boolean[]>(Array(43).fill(true));
 	let toolsFleets = $state<{ id: number; username: string; mission: number; arrival_at: string; galaxy: number; system: number; position: number }[]>([]);
@@ -23,10 +34,29 @@
 	let notice = $state('');
 	let busy = $state(false);
 
+	async function loadMetrics(): Promise<void> {
+		metrics = await api<AdminMetrics>('/api/admin/metrics');
+	}
+
 	async function load(): Promise<void> {
 		settings = await api<ServerSettings>('/api/admin/config');
 		modules = settings.moduls.padEnd(43, '1').slice(0, 43).split('').map((c) => c === '1');
 		users = await api<AdminUser[]>('/api/admin/users');
+	}
+
+	function fmtUptime(sec: number): string {
+		const h = Math.floor(sec / 3600);
+		const m = Math.floor((sec % 3600) / 60);
+		return `${h}h ${String(m).padStart(2, '0')}m`;
+	}
+
+	function fmt(n: number): string {
+		return Math.floor(n || 0).toLocaleString('es-ES');
+	}
+
+	function galaxyBarPct(planets: number, moons: number, list: { planets: number; moons: number }[]): number {
+		const maxPop = Math.max(1, ...list.map((x) => x.planets + x.moons));
+		return Math.round(((planets + moons) / maxPop) * 100);
 	}
 
 	async function save(): Promise<void> {
@@ -119,7 +149,10 @@
 		if (!getToken()) { location.href = '/'; return; }
 		api<Me>('/api/me').then((me) => {
 			if (me.auth_level < 2) location.href = '/game';
-			else load().catch((err) => (error = String(err)));
+			else {
+				load().catch((err) => (error = String(err)));
+				loadMetrics().catch((err) => (error = String(err)));
+			}
 		}).catch((err) => (error = String(err)));
 	});
 </script>
@@ -142,10 +175,69 @@
 	{#if notice}<p class="notice" role="status">{notice}</p>{/if}
 
 	<nav class="tabs panel" aria-label="Secciones de administración">
+		<button type="button" class:active={tab === 'metrics'} aria-current={tab === 'metrics' ? 'page' : undefined} onclick={() => { tab = 'metrics'; loadMetrics().catch((e) => (error = String(e))); }}>Métricas</button>
 		<button type="button" class:active={tab === 'config'} aria-current={tab === 'config' ? 'page' : undefined} onclick={() => (tab = 'config')}>Configuración</button>
 		<button type="button" class:active={tab === 'users'} aria-current={tab === 'users' ? 'page' : undefined} onclick={() => (tab = 'users')}>Usuarios ({users.length})</button>
 		<button type="button" class:active={tab === 'tools'} aria-current={tab === 'tools' ? 'page' : undefined} onclick={() => { tab = 'tools'; loadTools().catch((e) => (error = String(e))); }}>Herramientas</button>
 	</nav>
+
+	{#if tab === 'metrics'}
+		<div class="row" style="justify-content: space-between;">
+			<p class="muted small" style="margin: 0;">Telemetría agregada del universo · sin credenciales ni datos sensibles</p>
+			<button type="button" class="secondary" onclick={() => loadMetrics().catch((e) => (error = String(e)))}>Actualizar métricas</button>
+		</div>
+		{#if metrics}
+			<div class="kpi-grid">
+				<article class="panel kpi"><span class="k">Comandantes</span><strong class="mono">{fmt(metrics.users.humans)}</strong><span class="muted small">{metrics.users.online} en línea · {metrics.users.banned} suspendidos · {metrics.users.npcs} NPC</span></article>
+				<article class="panel kpi"><span class="k">Mundos y alianzas</span><strong class="mono">{fmt(metrics.world.planets)} / {fmt(metrics.world.moons)}</strong><span class="muted small">Planetas / Lunas · {metrics.world.alliances} alianzas</span></article>
+				<article class="panel kpi"><span class="k">Flotas y colas</span><strong class="mono">{fmt(metrics.fleets.active)}</strong><span class="muted small">Edif. {metrics.queues.buildings} · Inv. {metrics.queues.research} · Hangar {metrics.queues.shipyard}</span></article>
+				<article class="panel kpi"><span class="k">Proceso Go</span><strong class="mono">{fmtUptime(metrics.system.uptime_seconds)}</strong><span class="muted small">{metrics.system.go_version} · {metrics.system.goroutines} goroutines · {metrics.system.heap_alloc_mb.toFixed(1)} MB</span></article>
+			</div>
+
+			<div class="grid two-col">
+				<section class="panel">
+					<div class="panel-head"><h2>Economía global</h2></div>
+					<div class="stat-rows mono">
+						<div><span>Metal almacenado</span><strong>{fmt(metrics.economy.metal)}</strong></div>
+						<div><span>Cristal almacenado</span><strong>{fmt(metrics.economy.crystal)}</strong></div>
+						<div><span>Deuterio almacenado</span><strong>{fmt(metrics.economy.deuterium)}</strong></div>
+						<div><span>Materia oscura</span><strong>{fmt(metrics.economy.darkmatter)}</strong></div>
+						<div><span>Aleaciones PVE</span><strong>{fmt(metrics.economy.alloys)}</strong></div>
+						<div><span>Producción / hora (M · C · D)</span><strong>{fmt(metrics.economy.metal_per_hour)} · {fmt(metrics.economy.crystal_per_hour)} · {fmt(metrics.economy.deuterium_per_hour)}</strong></div>
+						<div><span>Escombros orbitales (M · C)</span><strong>{fmt(metrics.world.debris_metal)} · {fmt(metrics.world.debris_crystal)}</strong></div>
+					</div>
+				</section>
+
+				<section class="panel">
+					<div class="panel-head"><h2>Fuerzas y actividad social</h2></div>
+					<div class="stat-rows mono">
+						<div><span>Naves totales</span><strong>{fmt(metrics.world.ships_total)}</strong></div>
+						<div><span>Defensas totales</span><strong>{fmt(metrics.world.defenses_total)}</strong></div>
+						<div><span>Eventos pendientes</span><strong>{fmt(metrics.queues.pending_events)}</strong></div>
+						<div><span>Mensajes / Reportes</span><strong>{fmt(metrics.social.messages)} / {fmt(metrics.social.reports)}</strong></div>
+						<div><span>Salón de batalla</span><strong>{fmt(metrics.social.battle_hall)}</strong></div>
+						<div><span>Mensajes de chat</span><strong>{fmt(metrics.social.chat_messages)}</strong></div>
+						<div><span>Tickets abiertos</span><strong>{fmt(metrics.social.open_tickets)}</strong></div>
+					</div>
+				</section>
+
+				<section class="panel config-extra">
+					<div class="panel-head"><h2>Población por galaxia (1–9)</h2></div>
+					<div class="gal-grid">
+						{#each metrics.world.galaxies as g (g.galaxy)}
+							<div class="gal-row">
+								<span class="mono small">G{g.galaxy}</span>
+								<div class="gal-bar"><span style={`width: ${galaxyBarPct(g.planets, g.moons, metrics.world.galaxies)}%`}></span></div>
+								<span class="mono small muted">{g.planets}P · {g.moons}L</span>
+							</div>
+						{/each}
+					</div>
+				</section>
+			</div>
+		{:else}
+			<section class="panel"><p class="muted" style="margin: 0;">Cargando métricas del universo…</p></section>
+		{/if}
+	{/if}
 
 	{#if tab === 'config' && settings}
 		<div class="grid two-col">
@@ -434,4 +526,15 @@
 	th, td { text-align: left; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--border); }
 	th { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
 	.notice { padding: var(--s2) var(--s4); border-radius: var(--radius-sm); border: 1px solid rgba(52, 211, 153, 0.4); background: rgba(52, 211, 153, 0.1); color: #a7f3d0; margin: 0; }
+	.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--s3); }
+	.kpi { display: flex; flex-direction: column; gap: 0.2rem; }
+	.kpi .k { font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+	.kpi strong { font-size: 1.55rem; color: var(--accent); }
+	.stat-rows { display: flex; flex-direction: column; gap: var(--s2); font-size: 0.88rem; }
+	.stat-rows > div { display: flex; justify-content: space-between; gap: var(--s3); padding-bottom: var(--s2); border-bottom: 1px solid var(--border); }
+	.stat-rows > div:last-child { border-bottom: none; padding-bottom: 0; }
+	.gal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--s2) var(--s4); }
+	.gal-row { display: grid; grid-template-columns: 32px 1fr 78px; align-items: center; gap: var(--s2); }
+	.gal-bar { height: 8px; border-radius: 999px; background: rgba(148, 163, 184, 0.16); overflow: hidden; }
+	.gal-bar span { display: block; height: 100%; background: linear-gradient(90deg, #0284c7, #38bdf8); }
 </style>

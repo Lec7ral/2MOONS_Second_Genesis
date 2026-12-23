@@ -300,6 +300,7 @@ func buildRouterInto(cfg config.Config, dbpool *pgxpool.Pool, hub *ws.Hub, r *mu
 
 	admin := apiProtected.PathPrefix("/admin").Subrouter()
 	admin.Use(auth.RequireAdmin(dbpool))
+	admin.HandleFunc("/metrics", game.AdminMetricsHandler(dbpool)).Methods("GET")
 	admin.HandleFunc("/config", game.AdminConfigHandler(dbpool)).Methods("GET", "PUT")
 	admin.HandleFunc("/users", game.AdminUsersHandler(dbpool)).Methods("GET")
 	admin.HandleFunc("/users/{id:[0-9]+}/ban", game.AdminBanHandler(dbpool)).Methods("POST")

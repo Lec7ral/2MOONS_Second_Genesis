@@ -25,8 +25,9 @@
 	--s6: 2rem;
 	--radius: 0.75rem;
 	--radius-sm: 0.45rem;
-	--font: 'Segoe UI', system-ui, -apple-system, sans-serif;
-	--mono: ui-monospace, 'Cascadia Code', 'Consolas', monospace;
+	--display: 'Chakra Petch', system-ui, sans-serif;
+	--font: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+	--mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Code', monospace;
 }
 
 *,
@@ -47,6 +48,24 @@ body {
 	background-color: var(--bg);
 	line-height: 1.5;
 	-webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3 {
+	font-family: var(--display);
+	text-wrap: balance;
+}
+
+.mono, table td, .telemetry .v {
+	font-family: var(--mono);
+	font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*, *::before, *::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+	}
 }
 
 .cosmos-bg {

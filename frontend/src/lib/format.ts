@@ -50,7 +50,7 @@ export function elementImage(id: number): string {
 }
 
 export function resourceImage(kind: 'metal' | 'crystal' | 'deuterium' | 'energy' | 'darkmatter'): string {
-	return `/images/resources/${kind}.png`;
+	return `/images/resources/${kind}.jpg`;
 }
 
 export function countdown(iso: string, now = Date.now()): string {

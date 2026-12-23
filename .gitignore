@@ -22,3 +22,12 @@ Thumbs.db
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 steemnova
+
+# AI Studio Node.js preview environment (not part of the Go + SvelteKit repo)
+/_preview/
+/package.json
+/tsconfig.json
+/metadata.json
+/bun.lock
+/dist/
+/.aistudio/

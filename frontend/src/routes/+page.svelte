@@ -3,6 +3,7 @@
 	import { api, setToken, setUniverse, type ServerStatus } from '$lib/api';
 	import { flagImage, SUPPORTED_LANGS, type SupportedLang } from '$lib/i18n';
 	import { planetImage } from '$lib/format';
+	import { SAGA_TIMELINE } from '$lib/lore';
 
 	let mode = $state<'login' | 'register' | 'recover'>('login');
 	let username = $state('');
@@ -86,7 +87,7 @@
 
 	<div class="content">
 		<section class="story">
-			<p class="eyebrow"><span class="pulse"></span> {status?.era ?? 'ERA I · DESPERTAR'} · CANAL ESTELAR ACTIVO</p>
+			<p class="eyebrow">{status?.era ?? 'ERA I · DESPERTAR'} · CANAL ESTELAR ACTIVO</p>
 			<h1>2MOONS</h1>
 			<div class="subtitle"><span></span>SECOND GENESIS<span></span></div>
 			<p class="tagline">
@@ -158,6 +159,16 @@
 			{/if}
 		</section>
 	</div>
+
+	<section class="saga-strip" aria-label="Crónica de Second Genesis">
+		{#each SAGA_TIMELINE as stage (stage.index)}
+			<article class="saga-card">
+				<p class="saga-meta mono">{stage.index} · {stage.era}</p>
+				<h2>{stage.title}</h2>
+				<p>{stage.summary}</p>
+			</article>
+		{/each}
+	</section>
 </main>
 
 <style>
@@ -166,12 +177,14 @@
 		min-height: 100vh;
 		overflow: hidden;
 		display: flex;
-		align-items: center;
+		flex-direction: column;
+		justify-content: center;
+		gap: var(--s6);
 		padding: var(--s5);
 		isolation: isolate;
 		background:
-			linear-gradient(115deg, rgba(4, 9, 20, 0.88), rgba(6, 14, 28, 0.62)),
-			url('/images/backgrounds/page.jpg') center / cover no-repeat;
+			linear-gradient(115deg, rgba(4, 9, 20, 0.9), rgba(6, 14, 28, 0.68)),
+			url('/images/art/hero_space_command.jpg') center / cover no-repeat;
 	}
 	.starfield {
 		position: absolute;
@@ -334,8 +347,27 @@
 	@keyframes float { from { transform: translateY(-52%); } to { transform: translateY(-48%); } }
 	@keyframes drift { from { transform: translateX(0); } to { transform: translateX(30px); } }
 
+	.saga-strip {
+		width: min(1240px, 100%);
+		margin: 0 auto;
+		display: grid;
+		grid-template-columns: 1fr;
+		gap: var(--s3);
+	}
+	.saga-card {
+		padding: var(--s4);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		background: rgba(8, 17, 32, 0.78);
+		backdrop-filter: blur(6px);
+	}
+	.saga-meta { margin: 0 0 var(--s1); font-size: 0.72rem; letter-spacing: 0.08em; color: var(--amber); }
+	.saga-card h2 { margin: 0 0 var(--s2); font-size: 1.05rem; color: var(--text); }
+	.saga-card p:last-child { margin: 0; font-size: 0.88rem; color: var(--muted); }
+
 	@media (min-width: 960px) {
 		.content { grid-template-columns: 1.15fr 0.85fr; gap: var(--s6); }
 		.access { margin: 0 0 0 auto; }
+		.saga-strip { grid-template-columns: repeat(3, 1fr); }
 	}
 </style>
