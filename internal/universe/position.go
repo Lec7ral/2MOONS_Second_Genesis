@@ -19,14 +19,29 @@ type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// FindFreePosition busca una coordenada (galaxia, sistema, posición) libre.
+// FindFreePosition busca una coordenada (galaxia, sistema, posición) libre con
+// los límites por defecto del original.
 func FindFreePosition(q Querier) (galaxy, system, position int, err error) {
+	return FindFreePositionRange(q, MaxGalaxy, MaxSystem, MaxPlanet)
+}
+
+// FindFreePositionRange respeta los límites configurables del servidor.
+func FindFreePositionRange(q Querier, maxGalaxy, maxSystem, maxPlanet int) (galaxy, system, position int, err error) {
+	if maxGalaxy < 1 {
+		maxGalaxy = MaxGalaxy
+	}
+	if maxSystem < 1 {
+		maxSystem = MaxSystem
+	}
+	if maxPlanet < 1 {
+		maxPlanet = MaxPlanet
+	}
 	ctx := context.Background()
 
 	for i := 0; i < 100; i++ {
-		galaxy = rand.Intn(MaxGalaxy) + 1
-		system = rand.Intn(MaxSystem) + 1
-		position = rand.Intn(MaxPlanet) + 1
+		galaxy = rand.Intn(maxGalaxy) + 1
+		system = rand.Intn(maxSystem) + 1
+		position = rand.Intn(maxPlanet) + 1
 
 		var isOccupied bool
 		err = q.QueryRow(ctx,

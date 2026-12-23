@@ -12,6 +12,7 @@ type Modifiers struct {
 	MetalBasicIncome     float64
 	CrystalBasicIncome   float64
 	DeuteriumBasicIncome float64
+	EnergyBasicIncome    float64
 }
 
 // DefaultModifiers devuelve la configuración estándar (sin bonus).
@@ -33,10 +34,16 @@ type Levels struct {
 
 // Techs son las tecnologías del dueño que afectan a la economía.
 type Techs struct {
-	Energy    int
-	Metal     int
-	Crystal   int
-	Deuterium int
+	Energy            int
+	Metal             int
+	Crystal           int
+	Deuterium         int
+	ResourceBonus     float64 // oficial Geólogo
+	StorageBonus      float64 // oficial Almacenista
+	BuildTimeBonus    float64 // oficiales Ingeniero/Constructor
+	ResearchTimeBonus float64 // oficiales Tecnócrata/Científico
+	DefenseTimeBonus  float64 // oficial Defensor
+	AttackBonus       float64 // oficial Almirante
 }
 
 // Rates es el resultado del cálculo económico de un planeta.
@@ -77,7 +84,8 @@ func Compute(l Levels, t Techs, tempMax int, m Modifiers) Rates {
 	deuteriumPlus := 10 * base(l.DeuteriumSynthesizer) * tempFactor
 
 	energyPlus := 20*base(l.SolarPlant) +
-		30*float64(l.FusionPlant)*math.Pow(1.05+0.01*float64(t.Energy), float64(l.FusionPlant))
+		30*float64(l.FusionPlant)*math.Pow(1.05+0.01*float64(t.Energy), float64(l.FusionPlant)) +
+		m.EnergyBasicIncome
 	energyMinus := 10*base(l.MetalMine) + 10*base(l.CrystalMine) +
 		10*base(l.DeuteriumSynthesizer) + 10*base(l.FusionPlant)
 
@@ -87,15 +95,18 @@ func Compute(l Levels, t Techs, tempMax int, m Modifiers) Rates {
 		prodLevel = math.Min(1, energyPlus/energyMinus)
 	}
 
+	resourceMult := m.ResourceMultiplier * (1 + t.ResourceBonus)
+	storageMult := m.StorageMultiplier * (1 + t.StorageBonus)
+
 	return Rates{
-		MetalPerHour:     metalPlus * (1 + 0.02*float64(t.Metal)) * prodLevel * m.ResourceMultiplier,
-		CrystalPerHour:   crystalPlus * (1 + 0.02*float64(t.Crystal)) * prodLevel * m.ResourceMultiplier,
-		DeuteriumPerHour: deuteriumPlus * (1 + 0.02*float64(t.Deuterium)) * prodLevel * m.ResourceMultiplier,
+		MetalPerHour:     metalPlus * (1 + 0.02*float64(t.Metal)) * prodLevel * resourceMult,
+		CrystalPerHour:   crystalPlus * (1 + 0.02*float64(t.Crystal)) * prodLevel * resourceMult,
+		DeuteriumPerHour: deuteriumPlus * (1 + 0.02*float64(t.Deuterium)) * prodLevel * resourceMult,
 		Energy:           energyPlus,
 		EnergyUsed:       energyMinus,
-		MetalMax:         storage(l.MetalStorage) * m.StorageMultiplier,
-		CrystalMax:       storage(l.CrystalStorage) * m.StorageMultiplier,
-		DeuteriumMax:     storage(l.DeuteriumStorage) * m.StorageMultiplier,
+		MetalMax:         storage(l.MetalStorage) * storageMult,
+		CrystalMax:       storage(l.CrystalStorage) * storageMult,
+		DeuteriumMax:     storage(l.DeuteriumStorage) * storageMult,
 	}
 }
 

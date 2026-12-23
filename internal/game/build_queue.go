@@ -3,10 +3,13 @@ package game
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"time"
 
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/config"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/construction"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/models"
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/officier"
 )
 
 // QueueItem es una entrada de la cola de construcción de un planeta.
@@ -133,7 +136,8 @@ const planetBuildingsUpdate = `UPDATE planets SET
 	fusion_plant = $5, robot_factory = $6, nano_factory = $7, hangar = $8,
 	metal_storage = $9, crystal_storage = $10, deuterium_storage = $11, laboratory = $12,
 	terraformer = $13, alliance_depot = $14, missile_silo = $15,
-	moon_base = $16, phalanx = $17, jump_gate = $18, building_queue = $19
+	moon_base = $16, phalanx = $17, jump_gate = $18, building_queue = $19,
+	field_current = $21
 	WHERE id = $20`
 
 func planetBuildingsArgs(p *models.Planet, queue *string) []any {
@@ -143,15 +147,36 @@ func planetBuildingsArgs(p *models.Planet, queue *string) []any {
 		p.MetalStorage, p.CrystalStorage, p.DeuteriumStorage, p.Laboratory,
 		p.Terraformer, p.AllianceDepot, p.MissileSilo,
 		p.MoonBase, p.Phalanx, p.JumpGate, queue, p.ID,
+		usedPlanetFields(p, parseQueueSafe(queue)),
 	}
 }
 
+func parseQueueSafe(raw *string) []QueueItem {
+	if raw == nil {
+		return nil
+	}
+	items, _ := ParseQueue(raw)
+	return items
+}
+
 // buildTimeOptions toma los edificios del planeta que aceleran la construcción.
-func buildTimeOptions(p *models.Planet) (opts construction.TimeOptions) {
-	opts = construction.DefaultTimeOptions()
+func buildTimeOptions(p *models.Planet, u *models.User) construction.TimeOptions {
+	s := config.SettingsSnapshot()
+	opts := construction.TimeOptions{
+		GameSpeed:          s.GameSpeed,
+		MinBuildTime:       time.Duration(s.MinBuildTime) * time.Second,
+		BuildTimeFactor:    1,
+		ResearchTimeFactor: 1,
+		FactorUniversity:   s.FactorUniversity,
+	}
 	opts.RobotFactory = p.RobotFactory
 	opts.NanoFactory = p.NanoFactory
 	opts.Laboratory = p.Laboratory
 	opts.University = p.University
+	if u != nil {
+		b := officier.Compute(parseOfficers(u.Officers))
+		opts.BuildTimeFactor = math.Max(0.1, 1-b.BuildTimeBonus)
+		opts.ResearchTimeFactor = math.Max(0.1, 1-b.ResearchTimeBonus)
+	}
 	return opts
 }

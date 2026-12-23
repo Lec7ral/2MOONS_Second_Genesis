@@ -39,19 +39,22 @@ type Element struct {
 
 // TimeOptions son los parámetros que afectan al tiempo de construcción.
 type TimeOptions struct {
-	GameSpeed        float64
-	RobotFactory     int
-	NanoFactory      int
-	Hangar           int
-	Laboratory       int
-	University       int
-	FactorUniversity float64
-	MinBuildTime     time.Duration
+	GameSpeed          float64
+	RobotFactory       int
+	NanoFactory        int
+	Hangar             int
+	Laboratory         int
+	University         int
+	FactorUniversity   float64
+	MinBuildTime       time.Duration
+	BuildTimeFactor    float64
+	ResearchTimeFactor float64
 }
 
 // DefaultTimeOptions reproduce la configuración por defecto del 2Moons.
 func DefaultTimeOptions() TimeOptions {
-	return TimeOptions{GameSpeed: 2500, FactorUniversity: 8, MinBuildTime: time.Second}
+	return TimeOptions{GameSpeed: 2500, FactorUniversity: 8, MinBuildTime: time.Second,
+		BuildTimeFactor: 1, ResearchTimeFactor: 1}
 }
 
 // registry replica los costes de la tabla vars del 2Moons original.
@@ -117,6 +120,8 @@ var registry = map[int]Element{
 	218: {ID: 218, Name: "star_crasher", Kind: Ship, Cost: Resources{Metal: 275000000, Crystal: 130000000, Deuterium: 60000000}, Factor: 1},
 	219: {ID: 219, Name: "giga_recykler", Kind: Ship, Cost: Resources{Metal: 1000000, Crystal: 600000, Deuterium: 200000}, Factor: 1},
 	220: {ID: 220, Name: "dm_ship", Kind: Ship, Cost: Resources{Metal: 6000000, Crystal: 7000000, Deuterium: 3000000}, Factor: 1},
+	502: {ID: 502, Name: "interceptor_misil", Kind: Ship, Cost: Resources{Metal: 8000, Deuterium: 2000}, Factor: 1},
+	503: {ID: 503, Name: "interplanetary_misil", Kind: Ship, Cost: Resources{Metal: 12500, Crystal: 2500, Deuterium: 10000}, Factor: 1},
 
 	// Defensas
 	401: {ID: 401, Name: "misil_launcher", Kind: Defense, Cost: Resources{Metal: 2000}, Factor: 1},
@@ -132,41 +137,36 @@ var registry = map[int]Element{
 	411: {ID: 411, Name: "orbital_station", Kind: Defense, Cost: Resources{Metal: 5000000000, Crystal: 2000000000, Deuterium: 500000000}, Factor: 1},
 }
 
-// Requirements replica el árbol de dependencias de vars_requriements:
-// elementID → {elemento requerido: nivel mínimo}.
+// Requirements replica fielmente vars_requriements del 2Moons original.
+// Sincronizado con: node scripts/sync-gamedata.mjs
 var Requirements = map[int]map[int]int{
-	// Edificios
-	6:  {14: 20, 31: 22, 15: 4, 108: 12, 123: 3},
+	6: {14: 20, 15: 4, 31: 22, 108: 12, 123: 3},
 	12: {3: 5, 113: 3},
 	15: {14: 10, 108: 10},
 	21: {14: 2},
 	33: {15: 1, 113: 12},
-	44: {21: 1},
 	42: {41: 1},
 	43: {41: 1, 114: 7},
-
-	// Tecnologías
+	44: {21: 1},
 	106: {31: 3},
 	108: {31: 1},
 	109: {31: 4},
-	110: {113: 3, 31: 6},
+	110: {31: 6, 113: 3},
 	111: {31: 2},
 	113: {31: 1},
-	114: {113: 5, 110: 5, 31: 7},
-	115: {113: 1, 31: 1},
-	117: {113: 1, 31: 2},
-	118: {114: 3, 31: 7},
+	114: {31: 7, 110: 5, 113: 5},
+	115: {31: 1, 113: 1},
+	117: {31: 2, 113: 1},
+	118: {31: 7, 114: 3},
 	120: {31: 1, 113: 2},
-	121: {31: 4, 120: 5, 113: 4},
+	121: {31: 4, 113: 4, 120: 5},
 	122: {31: 5, 113: 8, 120: 10, 121: 5},
 	123: {31: 10, 108: 8, 114: 8},
-	124: {106: 3, 117: 3, 31: 3},
+	124: {31: 3, 106: 3, 117: 3},
 	131: {31: 8, 113: 5},
 	132: {31: 8, 113: 5},
 	133: {31: 8, 113: 5},
 	199: {31: 12},
-
-	// Naves
 	202: {21: 2, 115: 2},
 	203: {21: 4, 115: 6},
 	204: {21: 1, 115: 1},
@@ -174,30 +174,44 @@ var Requirements = map[int]map[int]int{
 	206: {21: 5, 117: 4, 121: 2},
 	207: {21: 7, 118: 4},
 	208: {21: 4, 117: 3},
-	209: {21: 4, 115: 6, 110: 2},
-	210: {21: 3, 115: 3, 106: 2},
-	211: {117: 6, 21: 8, 122: 5},
+	209: {21: 4, 110: 2, 115: 6},
+	210: {21: 3, 106: 2, 115: 3},
+	211: {21: 8, 117: 6, 122: 5},
 	212: {21: 1},
-	213: {21: 9, 118: 6, 114: 5},
-	214: {21: 12, 118: 7, 114: 6, 199: 1},
-	215: {114: 5, 120: 12, 118: 5, 21: 8},
-	216: {106: 12, 21: 15, 109: 14, 110: 14, 111: 15, 114: 10, 120: 20, 199: 3},
-	217: {111: 10, 21: 14, 114: 10, 110: 14, 117: 15},
+	213: {21: 9, 114: 5, 118: 6},
+	214: {21: 12, 114: 6, 118: 7, 199: 1},
+	215: {21: 8, 114: 5, 118: 5, 120: 12},
+	216: {21: 15, 106: 12, 109: 14, 110: 14, 111: 15, 114: 10, 120: 20, 199: 3},
+	217: {21: 14, 110: 14, 111: 10, 114: 10, 117: 15},
 	218: {21: 18, 109: 20, 110: 20, 111: 20, 114: 15, 118: 20, 120: 25, 199: 8},
 	219: {21: 15, 109: 15, 110: 15, 111: 15, 118: 8},
 	220: {21: 9, 114: 5, 118: 6},
-
-	// Defensas
 	401: {21: 1},
-	402: {113: 1, 21: 2, 120: 3},
-	403: {113: 3, 21: 4, 120: 6},
-	404: {21: 6, 113: 6, 109: 3, 110: 1},
+	402: {21: 2, 113: 1, 120: 3},
+	403: {21: 4, 113: 3, 120: 6},
+	404: {21: 6, 109: 3, 110: 1, 113: 6},
 	405: {21: 4, 121: 4},
 	406: {21: 8, 122: 7},
-	407: {110: 2, 21: 1},
-	408: {110: 6, 21: 6},
-	410: {199: 7, 21: 18, 109: 20},
-	411: {199: 10, 110: 22, 122: 20, 108: 15, 111: 25, 113: 20},
+	407: {21: 1, 110: 2},
+	408: {21: 6, 110: 6},
+	409: {609: 1},
+	410: {21: 18, 109: 20, 199: 7},
+	411: {21: 20, 108: 15, 110: 22, 111: 25, 113: 20, 122: 20, 199: 10, 608: 2},
+	502: {21: 1, 44: 2},
+	503: {21: 1, 44: 4, 117: 1},
+	603: {601: 5},
+	604: {602: 5},
+	605: {601: 10, 603: 2},
+	606: {601: 10, 603: 2},
+	607: {605: 1},
+	608: {606: 1},
+	609: {601: 20, 603: 10, 605: 3, 606: 3, 607: 2, 608: 2},
+	610: {602: 10, 604: 5},
+	611: {602: 10, 604: 5},
+	612: {610: 1},
+	613: {611: 1},
+	614: {602: 20, 604: 10, 610: 2, 611: 2, 612: 1, 613: 3},
+	615: {609: 1, 614: 1},
 }
 
 // Requirement es un requisito tecnológico no cumplido.
@@ -242,6 +256,20 @@ func Get(elementID int) (Element, bool) {
 	return e, ok
 }
 
+// All devuelve una copia ordenada de todos los elementos del registro.
+func All() []Element {
+	ids := make([]int, 0, len(registry))
+	for id := range registry {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	out := make([]Element, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, registry[id])
+	}
+	return out
+}
+
 // Price calcula el coste de subir un elemento desde currentLevel.
 func Price(e Element, currentLevel int) Resources {
 	price := e.Cost
@@ -273,6 +301,12 @@ func BuildTime(e Element, price Resources, o TimeOptions) time.Duration {
 		seconds = (price.Metal + price.Crystal) /
 			(o.GameSpeed * (1 + float64(o.Hangar))) *
 			math.Pow(0.5, float64(o.NanoFactory)) * 3600
+	}
+
+	if e.Kind == Research && o.ResearchTimeFactor > 0 {
+		seconds *= o.ResearchTimeFactor
+	} else if e.Kind != Research && o.BuildTimeFactor > 0 {
+		seconds *= o.BuildTimeFactor
 	}
 
 	duration := time.Duration(seconds) * time.Second

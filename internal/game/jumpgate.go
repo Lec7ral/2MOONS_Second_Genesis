@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/auth"
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/config"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/fleet"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/models"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/moon"
@@ -17,7 +18,7 @@ import (
 )
 
 // JumpGateHandler mueve naves entre dos lunas propias con puerta de salto.
-func JumpGateHandler(dbpool *pgxpool.Pool, gateWait time.Duration) http.HandlerFunc {
+func JumpGateHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		userID, ok := auth.GetUserIDFromContext(ctx)
@@ -103,6 +104,7 @@ func JumpGateHandler(dbpool *pgxpool.Pool, gateWait time.Duration) http.HandlerF
 			return
 		}
 
+		gateWait := time.Duration(config.SettingsSnapshot().GateWaitTime) * time.Second
 		now := time.Now()
 		for _, p := range []*models.Planet{origin, target} {
 			if p.LastJumpTime != nil && !moon.JumpReady(*p.LastJumpTime, now, gateWait) {

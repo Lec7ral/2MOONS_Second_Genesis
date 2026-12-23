@@ -1,0 +1,12 @@
+{
+  "name": "2MOONS: Second Genesis",
+  "short_name": "2MOONS SG",
+  "description": "Consola orbital de 2MOONS: Second Genesis",
+  "start_url": "/game",
+  "display": "standalone",
+  "background_color": "#070b14",
+  "theme_color": "#0b1220",
+  "icons": [
+    { "src": "/images/orbital-dock.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

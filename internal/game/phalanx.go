@@ -99,8 +99,11 @@ func PhalanxHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 		rows, err = tx.Query(ctx, `SELECT id, user_id, start_planet_id, target_galaxy,
 			target_system, target_position, mission, ships, departure_at, arrival_at,
 			return_at, status
-			FROM fleets WHERE target_galaxy = $1 AND target_system = $2 AND status = 'outbound'
-			ORDER BY arrival_at`, req.TargetGalaxy, req.TargetSystem)
+			FROM fleets WHERE target_galaxy = $1 AND target_system = $2
+			AND status = 'outbound' AND arrival_at > NOW()
+			AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = fleets.user_id
+				AND u.talent_faction = 'mando' AND u.talent_active_until > NOW())
+			ORDER BY arrival_at LIMIT 200`, req.TargetGalaxy, req.TargetSystem)
 		if err != nil {
 			http.Error(w, "Error al consultar las flotas", http.StatusInternalServerError)
 			return

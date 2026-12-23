@@ -2,11 +2,13 @@ package game
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/auth"
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/config"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/construction"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/models"
 	"github.com/gorilla/mux"
@@ -14,8 +16,33 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// maxBuildQueue es el número máximo de elementos en cola por planeta.
-const maxBuildQueue = 5
+// maxPlanetFields replica CalculateMaxPlanetFields del original.
+func maxPlanetFields(p *models.Planet) int {
+	return p.FieldMax + p.Terraformer*5 + p.MoonBase*3
+}
+
+var fieldBuildings = []int{1, 2, 3, 4, 6, 12, 14, 15, 21, 22, 23, 24, 31, 33, 34, 41, 42, 43, 44}
+
+func usedPlanetFields(p *models.Planet, queue []QueueItem) int {
+	used := 0
+	for _, id := range fieldBuildings {
+		used += buildingLevel(p, id)
+	}
+	for range queue {
+		used++
+	}
+	return used
+}
+
+func checkPlanetFields(w http.ResponseWriter, p *models.Planet, queue []QueueItem) bool {
+	if usedPlanetFields(p, queue)+1 > maxPlanetFields(p) {
+		http.Error(w, "Campos insuficientes en el planeta", http.StatusConflict)
+		return false
+	}
+	return true
+}
+
+// maxBuildQueue movements live in maxBuildQueueFor (configurable desde admin).
 
 type buildRequest struct {
 	ElementID int `json:"element_id"`
@@ -97,8 +124,11 @@ func BuildHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if len(queue) >= maxBuildQueue {
+		if len(queue) >= maxBuildQueueFor(&user) {
 			http.Error(w, "La cola de construcción está llena", http.StatusConflict)
+			return
+		}
+		if !checkPlanetFields(w, &planet, queue) {
 			return
 		}
 
@@ -120,6 +150,14 @@ func BuildHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 		}
 		targetLevel := currentLevel + pending + 1
 
+		if s := config.SettingsSnapshot(); s.EraEnabled {
+			era, _, _ := currentEra(ctx, dbpool)
+			if allowed, reason := eraAllowsBuilding(era, element.ID, targetLevel, s.EraMineCap); !allowed {
+				http.Error(w, "Bloqueado por la era actual: "+reason, http.StatusForbidden)
+				return
+			}
+		}
+
 		price := construction.Price(element, targetLevel-1)
 		if planet.Metal < price.Metal || planet.Crystal < price.Crystal || planet.Deuterium < price.Deuterium {
 			http.Error(w, "Recursos insuficientes", http.StatusBadRequest)
@@ -129,7 +167,7 @@ func BuildHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 		planet.Crystal -= price.Crystal
 		planet.Deuterium -= price.Deuterium
 
-		duration := construction.BuildTime(element, price, buildTimeOptions(&planet))
+		duration := construction.BuildTime(element, price, buildTimeOptions(&planet, &user))
 
 		dueAt := time.Now().Add(duration)
 		if n := len(queue); n > 0 {
@@ -156,9 +194,10 @@ func BuildHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 		// encadena el siguiente al completar cada uno.
 		if len(queue) == 1 {
 			_, err = tx.Exec(ctx, `INSERT INTO events (user_id, planet_id, type, payload, due_at)
-				VALUES ($1, $2, 'building', jsonb_build_object('element_id', $3, 'level', $4), $5)`,
+				VALUES ($1, $2, 'building', jsonb_build_object('element_id', $3::int, 'level', $4::int), $5)`,
 				userID, planet.ID, element.ID, targetLevel, dueAt)
 			if err != nil {
+				log.Printf("BuildHandler: error al programar construcción para planeta %d: %v", planet.ID, err)
 				http.Error(w, "Error al programar la construcción", http.StatusInternalServerError)
 				return
 			}

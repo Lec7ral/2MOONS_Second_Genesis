@@ -17,6 +17,9 @@ func requirementLevel(p *models.Planet, u *models.User) construction.LevelLookup
 		if level := researchLevel(u, elementID); level >= 0 {
 			return level
 		}
+		if level := officierLevel(u, elementID); level >= 0 {
+			return level
+		}
 		return 0
 	}
 }

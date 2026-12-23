@@ -21,6 +21,18 @@ func MaxPlanetsFor(expeditionTech int) int {
 	return count
 }
 
+// MaxPlanetsForWith aplica el límite configurable del servidor.
+func MaxPlanetsForWith(expeditionTech, serverMax int) int {
+	if serverMax < 1 {
+		serverMax = MaxPlanets
+	}
+	count := MaxPlanetsFor(expeditionTech)
+	if count > serverMax {
+		count = serverMax
+	}
+	return count
+}
+
 // PositionAllowed valida si se puede colonizar una posición según la
 // tecnología de expedición (allowPlanetPosition del original): las posiciones
 // extremas exigen más tecnología.

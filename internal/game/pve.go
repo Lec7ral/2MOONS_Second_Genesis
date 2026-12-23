@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math/rand"
 	"net/http"
 	"time"
@@ -18,30 +19,44 @@ import (
 // pveTargetCount es cuántos objetivos Renegados se mantienen activos.
 const pveTargetCount = 10
 
+// era2PveDifficulty marca las "Ruinas Antiguas" de alto riesgo (Era 2 del GDD).
+const era2PveDifficulty = 21
+
 // RenegadeUser es el nombre del usuario NPC dueño de los objetivos PVE.
 const RenegadeUser = "Renegados"
 
 // EnsurePveTargets crea el usuario NPC y mantiene objetivos Renegados activos.
+// El advisory lock permite ejecutarlo desde varias instancias sin duplicar.
 func EnsurePveTargets(ctx context.Context, dbpool *pgxpool.Pool) error {
+	tx, err := dbpool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('pve_targets'))`); err != nil {
+		return err
+	}
+
 	var npcID int64
-	err := dbpool.QueryRow(ctx, `INSERT INTO users (username, password_hash, email, auth_level)
+	err = tx.QueryRow(ctx, `INSERT INTO users (username, password_hash, email, auth_level)
 		VALUES ($1, '!', 'renegados@local', 3)
 		ON CONFLICT (username) DO NOTHING RETURNING id`, RenegadeUser).Scan(&npcID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = dbpool.QueryRow(ctx, `SELECT id FROM users WHERE username = $1`, RenegadeUser).Scan(&npcID)
+		err = tx.QueryRow(ctx, `SELECT id FROM users WHERE username = $1`, RenegadeUser).Scan(&npcID)
 	}
 	if err != nil {
 		return err
 	}
 
 	var active int
-	if err := dbpool.QueryRow(ctx, `SELECT COUNT(*) FROM pve_targets WHERE respawn_at IS NULL`).Scan(&active); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM pve_targets WHERE respawn_at IS NULL`).Scan(&active); err != nil {
 		return err
 	}
 
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	for i := active; i < pveTargetCount; i++ {
-		galaxy, system, position, err := universe.FindFreePosition(dbpool)
+		galaxy, system, position, err := universe.FindFreePosition(tx)
 		if err != nil {
 			return err
 		}
@@ -58,7 +73,7 @@ func EnsurePveTargets(ctx context.Context, dbpool *pgxpool.Pool) error {
 		}
 
 		var planetID int64
-		err = dbpool.QueryRow(ctx, `INSERT INTO planets
+		err = tx.QueryRow(ctx, `INSERT INTO planets
 			(user_id, name, galaxy, system, position, planet_type, diameter, field_max,
 			 temp_min, temp_max, metal, crystal, deuterium, ships, defenses)
 			VALUES ($1, $2, $3, $4, $5, 1, 12800, 163, -17, 23, $6, $7, $8, $9, $10)
@@ -69,17 +84,39 @@ func EnsurePveTargets(ctx context.Context, dbpool *pgxpool.Pool) error {
 			return err
 		}
 
-		if _, err := dbpool.Exec(ctx, `INSERT INTO pve_targets (planet_id, difficulty) VALUES ($1, $2)`,
+		if _, err := tx.Exec(ctx, `INSERT INTO pve_targets (planet_id, difficulty) VALUES ($1, $2)`,
 			planetID, difficulty); err != nil {
 			return err
 		}
 	}
-	return nil
+	return tx.Commit(ctx)
+}
+
+// StartPveMaintainer mantiene el número de objetivos Renegados periódicamente.
+func StartPveMaintainer(ctx context.Context, dbpool *pgxpool.Pool) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		if err := EnsurePveTargets(ctx, dbpool); err != nil {
+			log.Printf("PVE: no se pudieron preparar los objetivos: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // PveTargetsHandler lista los objetivos Renegados.
 func PveTargetsHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		era, _, s := currentEra(r.Context(), dbpool)
+		maxDifficulty := pve.MaxDifficulty
+		if s.EraEnabled && era < 2 {
+			maxDifficulty = era2PveDifficulty - 1
+		}
 		rows, err := dbpool.Query(r.Context(), `SELECT p.id, p.name, p.galaxy, p.system, p.position,
 			t.difficulty, t.respawn_at
 			FROM pve_targets t JOIN planets p ON p.id = t.planet_id
@@ -107,6 +144,9 @@ func PveTargetsHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 				&target.Position, &target.Difficulty, &target.RespawnAt); err != nil {
 				http.Error(w, "Error al leer los objetivos PVE", http.StatusInternalServerError)
 				return
+			}
+			if target.Difficulty > maxDifficulty {
+				continue
 			}
 			targets = append(targets, target)
 		}
@@ -204,7 +244,7 @@ func pveReward(ctx context.Context, tx pgx.Tx, targetPlanetID, attackerUserID in
 	}
 	if commandTag.RowsAffected() > 0 {
 		if _, err := tx.Exec(ctx, `INSERT INTO events (user_id, planet_id, type, payload, due_at)
-			VALUES ($1, $2, 'pve_respawn', jsonb_build_object('planet_id', $3), $4)`,
+			VALUES ($1, $2, 'pve_respawn', jsonb_build_object('planet_id', $3::bigint), $4)`,
 			attackerUserID, targetPlanetID, targetPlanetID, respawnAt); err != nil {
 			return 0, nil, err
 		}

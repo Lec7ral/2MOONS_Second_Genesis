@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/config"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/models"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -35,10 +36,20 @@ func LoginHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 		}
 
 		var user models.User
-		sql := `SELECT id, password_hash FROM users WHERE username = $1`
-		err := dbpool.QueryRow(context.Background(), sql, req.Username).Scan(&user.ID, &user.PasswordHash)
+		sql := `SELECT id, password_hash, banned, auth_level FROM users WHERE username = $1`
+		err := dbpool.QueryRow(context.Background(), sql, req.Username).
+			Scan(&user.ID, &user.PasswordHash, &user.Banned, &user.AuthLevel)
 		if err != nil {
 			http.Error(w, "Usuario o contraseña incorrectos", http.StatusUnauthorized)
+			return
+		}
+		s := config.SettingsSnapshot()
+		if s.GameDisable && user.AuthLevel < 2 {
+			http.Error(w, "Servidor cerrado: "+s.CloseReason, http.StatusForbidden)
+			return
+		}
+		if user.Banned {
+			http.Error(w, "Cuenta suspendida", http.StatusForbidden)
 			return
 		}
 

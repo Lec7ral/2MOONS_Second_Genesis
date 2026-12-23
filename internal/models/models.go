@@ -39,6 +39,15 @@ type User struct {
 	MetalProcTech       int        `db:"metal_proc_tech"`
 	CrystalProcTech     int        `db:"crystal_proc_tech"`
 	DeuteriumProcTech   int        `db:"deuterium_proc_tech"`
+	Banned              bool       `db:"banned"`
+	Officers            string     `db:"officers"`
+	CommandPoints       float64    `db:"command_points"`
+	TalentFaction       *string    `db:"talent_faction"`
+	TalentActiveUntil   *time.Time `db:"talent_active_until"`
+	TalentCooldownUntil *time.Time `db:"talent_cooldown_until"`
+	CommanderUntil      *time.Time `db:"commander_until"`
+	CosmeticSkin        string     `db:"cosmetic_skin"`
+	Medals              string     `db:"medals"`
 }
 
 // PlanetColumns lista las columnas de la tabla planets en el orden del struct
@@ -65,60 +74,61 @@ const UserColumns = `id, username, password_hash, email, created_at, last_login,
 	spy_tech, computer_tech, military_tech, defence_tech, shield_tech, energy_tech,
 	hyperspace_tech, combustion_tech, impulse_motor_tech, hyperspace_motor_tech,
 	laser_tech, ionic_tech, buster_tech, intergalactic_tech, expedition_tech, graviton_tech,
-	metal_proc_tech, crystal_proc_tech, deuterium_proc_tech`
+	metal_proc_tech, crystal_proc_tech, deuterium_proc_tech, banned, officers, command_points,
+	talent_faction, talent_active_until, talent_cooldown_until, commander_until, cosmetic_skin, medals`
 
 // Planet representa un planeta o luna en la base de datos.
 type Planet struct {
-	ID                   int64      `db:"id"`
-	UserID               int64      `db:"user_id"`
-	Name                 string     `db:"name"`
-	IsMoon               bool       `db:"is_moon"`
-	Galaxy               int        `db:"galaxy"`
-	System               int        `db:"system"`
-	Position             int        `db:"position"`
-	PlanetType           int        `db:"planet_type"`
-	LastUpdate           time.Time  `db:"last_update"`
-	Metal                float64    `db:"metal"`
-	Crystal              float64    `db:"crystal"`
-	Deuterium            float64    `db:"deuterium"`
-	Energy               float64    `db:"energy"`
-	MetalPerHour         float64    `db:"metal_perhour"`
-	CrystalPerHour       float64    `db:"crystal_perhour"`
-	DeuteriumPerHour     float64    `db:"deuterium_perhour"`
-	EnergyUsed           float64    `db:"energy_used"`
-	MetalMax             float64    `db:"metal_max"`
-	CrystalMax           float64    `db:"crystal_max"`
-	DeuteriumMax         float64    `db:"deuterium_max"`
-	Diameter             int        `db:"diameter"`
-	FieldCurrent         int        `db:"field_current"`
-	FieldMax             int        `db:"field_max"`
-	TempMin              int        `db:"temp_min"`
-	TempMax              int        `db:"temp_max"`
-	BuildingQueue        *string    `db:"building_queue"` // Puede ser NULL
-	HangarQueue          *string    `db:"hangar_queue"`   // Puede ser NULL
-	Ships                string     `db:"ships"`          // JSON: {"204": 10}
-	Defenses             string     `db:"defenses"`       // JSON: {"401": 5}
-	DebrisMetal          float64    `db:"debris_metal"`
-	DebrisCrystal        float64    `db:"debris_crystal"`
-	MetalMine            int        `db:"metal_mine"`
-	CrystalMine          int        `db:"crystal_mine"`
-	DeuteriumSynthesizer int        `db:"deuterium_synthesizer"`
-	SolarPlant           int        `db:"solar_plant"`
-	FusionPlant          int        `db:"fusion_plant"`
-	RobotFactory         int        `db:"robot_factory"`
-	NanoFactory          int        `db:"nano_factory"`
-	Hangar               int        `db:"hangar"`
-	MetalStorage         int        `db:"metal_storage"`
-	CrystalStorage       int        `db:"crystal_storage"`
-	DeuteriumStorage     int        `db:"deuterium_storage"`
-	Laboratory           int        `db:"laboratory"`
-	Terraformer          int        `db:"terraformer"`
-	University           int        `db:"university"`
-	AllianceDepot        int        `db:"alliance_depot"`
-	MissileSilo          int        `db:"missile_silo"`
-	MoonBase             int        `db:"moon_base"`
-	Phalanx              int        `db:"phalanx"`
-	JumpGate             int        `db:"jump_gate"`
-	IDLuna               *int64     `db:"id_luna"` // Puede ser NULL
-	LastJumpTime         *time.Time `db:"last_jump_time"`
+	ID                   int64      `db:"id" json:"id"`
+	UserID               int64      `db:"user_id" json:"user_id"`
+	Name                 string     `db:"name" json:"name"`
+	IsMoon               bool       `db:"is_moon" json:"is_moon"`
+	Galaxy               int        `db:"galaxy" json:"galaxy"`
+	System               int        `db:"system" json:"system"`
+	Position             int        `db:"position" json:"position"`
+	PlanetType           int        `db:"planet_type" json:"planet_type"`
+	LastUpdate           time.Time  `db:"last_update" json:"last_update"`
+	Metal                float64    `db:"metal" json:"metal"`
+	Crystal              float64    `db:"crystal" json:"crystal"`
+	Deuterium            float64    `db:"deuterium" json:"deuterium"`
+	Energy               float64    `db:"energy" json:"energy"`
+	MetalPerHour         float64    `db:"metal_perhour" json:"metal_perhour"`
+	CrystalPerHour       float64    `db:"crystal_perhour" json:"crystal_perhour"`
+	DeuteriumPerHour     float64    `db:"deuterium_perhour" json:"deuterium_perhour"`
+	EnergyUsed           float64    `db:"energy_used" json:"energy_used"`
+	MetalMax             float64    `db:"metal_max" json:"metal_max"`
+	CrystalMax           float64    `db:"crystal_max" json:"crystal_max"`
+	DeuteriumMax         float64    `db:"deuterium_max" json:"deuterium_max"`
+	Diameter             int        `db:"diameter" json:"diameter"`
+	FieldCurrent         int        `db:"field_current" json:"field_current"`
+	FieldMax             int        `db:"field_max" json:"field_max"`
+	TempMin              int        `db:"temp_min" json:"temp_min"`
+	TempMax              int        `db:"temp_max" json:"temp_max"`
+	BuildingQueue        *string    `db:"building_queue" json:"building_queue"` // Puede ser NULL
+	HangarQueue          *string    `db:"hangar_queue" json:"hangar_queue"`     // Puede ser NULL
+	Ships                string     `db:"ships" json:"ships"`                   // JSON: {"204": 10}
+	Defenses             string     `db:"defenses" json:"defenses"`             // JSON: {"401": 5}
+	DebrisMetal          float64    `db:"debris_metal" json:"debris_metal"`
+	DebrisCrystal        float64    `db:"debris_crystal" json:"debris_crystal"`
+	MetalMine            int        `db:"metal_mine" json:"metal_mine"`
+	CrystalMine          int        `db:"crystal_mine" json:"crystal_mine"`
+	DeuteriumSynthesizer int        `db:"deuterium_synthesizer" json:"deuterium_synthesizer"`
+	SolarPlant           int        `db:"solar_plant" json:"solar_plant"`
+	FusionPlant          int        `db:"fusion_plant" json:"fusion_plant"`
+	RobotFactory         int        `db:"robot_factory" json:"robot_factory"`
+	NanoFactory          int        `db:"nano_factory" json:"nano_factory"`
+	Hangar               int        `db:"hangar" json:"hangar"`
+	MetalStorage         int        `db:"metal_storage" json:"metal_storage"`
+	CrystalStorage       int        `db:"crystal_storage" json:"crystal_storage"`
+	DeuteriumStorage     int        `db:"deuterium_storage" json:"deuterium_storage"`
+	Laboratory           int        `db:"laboratory" json:"laboratory"`
+	Terraformer          int        `db:"terraformer" json:"terraformer"`
+	University           int        `db:"university" json:"university"`
+	AllianceDepot        int        `db:"alliance_depot" json:"alliance_depot"`
+	MissileSilo          int        `db:"missile_silo" json:"missile_silo"`
+	MoonBase             int        `db:"moon_base" json:"moon_base"`
+	Phalanx              int        `db:"phalanx" json:"phalanx"`
+	JumpGate             int        `db:"jump_gate" json:"jump_gate"`
+	IDLuna               *int64     `db:"id_luna" json:"id_luna"` // Puede ser NULL
+	LastJumpTime         *time.Time `db:"last_jump_time" json:"last_jump_time"`
 }

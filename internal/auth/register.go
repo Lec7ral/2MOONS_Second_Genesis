@@ -8,6 +8,7 @@ import (
 	"net/mail"
 	"strings"
 
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/config"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/universe"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
@@ -17,6 +18,8 @@ type RegisterRequest struct {
 	Username string `json:"username"`
 	Email    string `json:"email"`
 	Password string `json:"password"`
+	Ref      string `json:"ref"` // nombre del referidor (opcional)
+	Lang     string `json:"lang"`
 }
 
 func (r RegisterRequest) validate() error {
@@ -54,6 +57,16 @@ func RegisterHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 		}
 
 		ctx := context.Background()
+		s := config.SettingsSnapshot()
+		if s.GameDisable {
+			http.Error(w, "Servidor cerrado: "+s.CloseReason, http.StatusForbidden)
+			return
+		}
+		if !s.RegistrationOpen {
+			http.Error(w, "El registro está cerrado por administración", http.StatusForbidden)
+			return
+		}
+
 		tx, err := dbpool.Begin(ctx)
 		if err != nil {
 			http.Error(w, "Error al iniciar la transacción", http.StatusInternalServerError)
@@ -61,15 +74,29 @@ func RegisterHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 		}
 		defer tx.Rollback(ctx)
 
-		userSQL := `INSERT INTO users (username, password_hash, email) VALUES ($1, $2, $3) RETURNING id`
+		var playerCount int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM users`).Scan(&playerCount); err != nil {
+			http.Error(w, "Error al comprobar el aforo del servidor", http.StatusInternalServerError)
+			return
+		}
+		if playerCount >= s.MaxPlayers {
+			http.Error(w, "El servidor ha alcanzado el máximo de comandantes", http.StatusForbidden)
+			return
+		}
+
+		lang := strings.ToLower(strings.TrimSpace(req.Lang))
+		if len(lang) != 2 {
+			lang = "es"
+		}
+		userSQL := `INSERT INTO users (username, password_hash, email, lang) VALUES ($1, $2, $3, $4) RETURNING id`
 		var userID int64
-		err = tx.QueryRow(ctx, userSQL, req.Username, string(hashedPassword), req.Email).Scan(&userID)
+		err = tx.QueryRow(ctx, userSQL, req.Username, string(hashedPassword), req.Email, lang).Scan(&userID)
 		if err != nil {
 			http.Error(w, "No se pudo crear el usuario (¿nombre o email ya en uso?)", http.StatusConflict)
 			return
 		}
 
-		galaxy, system, position, err := universe.FindFreePosition(tx)
+		galaxy, system, position, err := universe.FindFreePositionRange(tx, s.MaxGalaxy, s.MaxSystem, universe.MaxPlanet)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("Error al encontrar posición para el planeta: %v", err), http.StatusInternalServerError)
 			return
@@ -80,20 +107,31 @@ func RegisterHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 			RETURNING id`
 		var planetID int64
+		diameter := int(float64(12800) * s.PlanetFactor)
 		err = tx.QueryRow(ctx, planetSQL,
 			userID, "Planeta Principal", galaxy, system, position,
-			12800, 163, -17, 23, 500, 500, 0,
+			diameter, s.InitialFields, -17, 23, s.MetalStart, s.CrystalStart, s.DeuteriumStart,
 		).Scan(&planetID)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("No se pudo crear el planeta: %v", err), http.StatusInternalServerError)
 			return
 		}
 
-		updateUserSQL := `UPDATE users SET main_planet_id = $1 WHERE id = $2`
-		_, err = tx.Exec(ctx, updateUserSQL, planetID, userID)
+		updateUserSQL := `UPDATE users SET main_planet_id = $1, darkmatter = $2 WHERE id = $3`
+		_, err = tx.Exec(ctx, updateUserSQL, planetID, s.DarkmatterStart, userID)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("No se pudo actualizar el planeta principal del usuario: %v", err), http.StatusInternalServerError)
 			return
+		}
+
+		if ref := strings.TrimSpace(req.Ref); ref != "" && strings.EqualFold(ref, req.Username) == false {
+			var refID int64
+			if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE LOWER(username) = LOWER($1) AND username <> 'Renegados'`, ref).Scan(&refID); err == nil {
+				if _, err := tx.Exec(ctx, `UPDATE users SET ref_id = $1, ref_bonus = 1 WHERE id = $2`, refID, userID); err != nil {
+					http.Error(w, "Error al registrar el referido", http.StatusInternalServerError)
+					return
+				}
+			}
 		}
 
 		if err := tx.Commit(ctx); err != nil {

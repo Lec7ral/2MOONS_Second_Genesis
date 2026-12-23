@@ -1,11 +1,29 @@
 package game
 
 import (
+	"encoding/json"
 	"time"
 
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/config"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/economy"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/models"
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/officier"
 )
+
+// EconomyModifiers construye los modificadores de economía desde la
+// configuración editable del servidor.
+func EconomyModifiers() economy.Modifiers {
+	s := config.SettingsSnapshot()
+	return economy.Modifiers{
+		ResourceMultiplier:   s.ResourceMultiplier,
+		StorageMultiplier:    s.StorageMultiplier,
+		MaxOverflow:          s.MaxOverflow,
+		MetalBasicIncome:     s.MetalBasicIncome,
+		CrystalBasicIncome:   s.CrystalBasicIncome,
+		DeuteriumBasicIncome: s.DeuteriumBasicIncome,
+		EnergyBasicIncome:    s.EnergyBasicIncome,
+	}
+}
 
 // PlanetLevels mapea los niveles de edificios del planeta a la economía.
 func PlanetLevels(p *models.Planet) economy.Levels {
@@ -21,14 +39,34 @@ func PlanetLevels(p *models.Planet) economy.Levels {
 	}
 }
 
-// UserTechs mapea las tecnologías del jugador que afectan a la economía.
+// UserTechs mapea las tecnologías, oficiales y talentos del usuario que afectan a la economía.
 func UserTechs(u *models.User) economy.Techs {
+	levels := parseOfficers(u.Officers)
+	bonos := officier.Compute(levels)
+	resourceBonus := bonos.ResourceBonus + talentResourceBonus(u.TalentFaction, u.TalentActiveUntil)
 	return economy.Techs{
-		Energy:    u.EnergyTech,
-		Metal:     u.MetalProcTech,
-		Crystal:   u.CrystalProcTech,
-		Deuterium: u.DeuteriumProcTech,
+		Energy:            u.EnergyTech,
+		Metal:             u.MetalProcTech,
+		Crystal:           u.CrystalProcTech,
+		Deuterium:         u.DeuteriumProcTech,
+		ResourceBonus:     resourceBonus,
+		StorageBonus:      bonos.StorageBonus,
+		BuildTimeBonus:    bonos.BuildTimeBonus,
+		ResearchTimeBonus: bonos.ResearchTimeBonus,
+		DefenseTimeBonus:  bonos.DefenseTimeBonus,
+		AttackBonus:       bonos.AttackBonus,
 	}
+}
+
+func parseOfficers(raw string) map[int]int {
+	if raw == "" {
+		return map[int]int{}
+	}
+	var levels map[int]int
+	if err := json.Unmarshal([]byte(raw), &levels); err != nil || levels == nil {
+		return map[int]int{}
+	}
+	return levels
 }
 
 // UpdatePlanetResources recalcula recursos, producción, energía y topes del
@@ -37,7 +75,7 @@ func UpdatePlanetResources(p *models.Planet, tech economy.Techs) {
 	now := time.Now()
 	seconds := now.Sub(p.LastUpdate).Seconds()
 
-	mods := economy.DefaultModifiers()
+	mods := EconomyModifiers()
 	rates := economy.Compute(PlanetLevels(p), tech, p.TempMax, mods)
 	resources := economy.Advance(economy.Resources{
 		Metal:     p.Metal,

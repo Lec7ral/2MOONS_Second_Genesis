@@ -11,6 +11,7 @@ import (
 
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/alliance"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/auth"
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/config"
 	"github.com/gorilla/mux"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -102,6 +103,14 @@ func CreateAllianceHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		s := config.SettingsSnapshot()
+		if s.AllianceCreateMinPoints > 0 {
+			points, err := userPoints(ctx, dbpool, userID)
+			if err != nil || points < s.AllianceCreateMinPoints {
+				http.Error(w, "No alcanzas los puntos mínimos para fundar una alianza", http.StatusForbidden)
+				return
+			}
+		}
 
 		tx, err := dbpool.Begin(ctx)
 		if err != nil {
@@ -160,11 +169,13 @@ func CreateAllianceHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 // ListAlliancesHandler lista todas las alianzas con su número de miembros.
 func ListAlliancesHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		rows, err := dbpool.Query(r.Context(), `SELECT a.id, a.tag, a.name, a.owner_id, u.username, COUNT(m.id)
+		rows, err := dbpool.Query(r.Context(), `SELECT a.id, a.tag, a.name, a.owner_id, u.username, COUNT(m.id),
+			a.ally_request, a.ally_request_notallow, a.ally_max_members
 			FROM alliances a
 			JOIN users u ON u.id = a.owner_id
 			LEFT JOIN users m ON m.alliance_id = a.id
-			GROUP BY a.id, a.tag, a.name, a.owner_id, u.username
+			GROUP BY a.id, a.tag, a.name, a.owner_id, u.username,
+				a.ally_request, a.ally_request_notallow, a.ally_max_members
 			ORDER BY a.id`)
 		if err != nil {
 			http.Error(w, "Error al consultar las alianzas", http.StatusInternalServerError)
@@ -173,18 +184,22 @@ func ListAlliancesHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 		defer rows.Close()
 
 		type allianceView struct {
-			ID          int64  `json:"id"`
-			Tag         string `json:"tag"`
-			Name        string `json:"name"`
-			OwnerID     int64  `json:"owner_id"`
-			OwnerName   string `json:"owner_name"`
-			MemberCount int64  `json:"member_count"`
+			ID                  int64  `json:"id"`
+			Tag                 string `json:"tag"`
+			Name                string `json:"name"`
+			OwnerID             int64  `json:"owner_id"`
+			OwnerName           string `json:"owner_name"`
+			MemberCount         int64  `json:"member_count"`
+			AllyRequest         string `json:"ally_request"`
+			AllyRequestNotAllow bool   `json:"ally_request_notallow"`
+			AllyMaxMembers      int    `json:"ally_max_members"`
 		}
 
 		list := make([]allianceView, 0)
 		for rows.Next() {
 			var a allianceView
-			if err := rows.Scan(&a.ID, &a.Tag, &a.Name, &a.OwnerID, &a.OwnerName, &a.MemberCount); err != nil {
+			if err := rows.Scan(&a.ID, &a.Tag, &a.Name, &a.OwnerID, &a.OwnerName, &a.MemberCount,
+				&a.AllyRequest, &a.AllyRequestNotAllow, &a.AllyMaxMembers); err != nil {
 				http.Error(w, "Error al leer las alianzas", http.StatusInternalServerError)
 				return
 			}
@@ -211,15 +226,21 @@ func AllianceDetailHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 		}
 
 		var info struct {
-			ID        int64  `json:"id"`
-			Tag       string `json:"tag"`
-			Name      string `json:"name"`
-			OwnerID   int64  `json:"owner_id"`
-			OwnerName string `json:"owner_name"`
+			ID                    int64  `json:"id"`
+			Tag                   string `json:"tag"`
+			Name                  string `json:"name"`
+			OwnerID               int64  `json:"owner_id"`
+			OwnerName             string `json:"owner_name"`
+			AllyRequest           string `json:"ally_request"`
+			AllyRequestNotAllow   bool   `json:"ally_request_notallow"`
+			AllyRequestMinPoints  int64  `json:"ally_request_min_points"`
+			AllyMaxMembers        int    `json:"ally_max_members"`
 		}
-		err = dbpool.QueryRow(ctx, `SELECT a.id, a.tag, a.name, a.owner_id, u.username
+		err = dbpool.QueryRow(ctx, `SELECT a.id, a.tag, a.name, a.owner_id, u.username,
+			a.ally_request, a.ally_request_notallow, a.ally_request_min_points, a.ally_max_members
 			FROM alliances a JOIN users u ON u.id = a.owner_id WHERE a.id = $1`, allianceID).
-			Scan(&info.ID, &info.Tag, &info.Name, &info.OwnerID, &info.OwnerName)
+			Scan(&info.ID, &info.Tag, &info.Name, &info.OwnerID, &info.OwnerName,
+				&info.AllyRequest, &info.AllyRequestNotAllow, &info.AllyRequestMinPoints, &info.AllyMaxMembers)
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "Alianza no encontrada", http.StatusNotFound)
 			return
@@ -292,6 +313,10 @@ func AllianceDetailHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 			"name":       info.Name,
 			"owner_id":   info.OwnerID,
 			"owner_name": info.OwnerName,
+			"ally_request": info.AllyRequest,
+			"ally_request_notallow": info.AllyRequestNotAllow,
+			"ally_request_min_points": info.AllyRequestMinPoints,
+			"ally_max_members": info.AllyMaxMembers,
 			"ranks":      ranks,
 			"members":    members,
 		})

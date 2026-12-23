@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/auth"
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/config"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/construction"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/models"
 	"github.com/gorilla/mux"
@@ -14,8 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// maxResearchQueue es el número máximo de investigaciones en cola por usuario.
-const maxResearchQueue = 1
+// maxResearchQueue se toma de config.SettingsSnapshot().MaxElementsTech.
 
 // ResearchHandler encola una investigación para el usuario en un planeta.
 func ResearchHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
@@ -87,8 +87,8 @@ func ResearchHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if len(queue) >= maxResearchQueue {
-			http.Error(w, "Ya hay una investigación en curso", http.StatusConflict)
+		if len(queue) >= config.SettingsSnapshot().MaxElementsTech {
+			http.Error(w, "La cola de investigación está llena", http.StatusConflict)
 			return
 		}
 
@@ -121,7 +121,7 @@ func ResearchHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 		planet.Crystal -= price.Crystal
 		planet.Deuterium -= price.Deuterium
 
-		duration := construction.BuildTime(element, price, buildTimeOptions(&planet))
+		duration := construction.BuildTime(element, price, buildTimeOptions(&planet, &user))
 
 		dueAt := time.Now().Add(duration)
 		if n := len(queue); n > 0 {
@@ -146,7 +146,7 @@ func ResearchHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 
 		if len(queue) == 1 {
 			_, err = tx.Exec(ctx, `INSERT INTO events (user_id, planet_id, type, payload, due_at)
-				VALUES ($1, $2, 'research', jsonb_build_object('element_id', $3, 'level', $4), $5)`,
+				VALUES ($1, $2, 'research', jsonb_build_object('element_id', $3::int, 'level', $4::int), $5)`,
 				userID, planet.ID, element.ID, targetLevel, dueAt)
 			if err != nil {
 				http.Error(w, "Error al programar la investigación", http.StatusInternalServerError)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/auth"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/models"
@@ -25,21 +26,48 @@ func MeHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 		var id int64
 		var username string
 		var mainPlanetID *int64
+		var allianceID *int64
+		var allianceRankID int
 		var alloys float64
+		var authLevel int
+		var banned bool
+		var commandPoints float64
+		var commanderUntil *time.Time
+		var cosmeticSkin string
+		var talentFaction *string
+		var medalsRaw string
 		err := dbpool.QueryRow(r.Context(),
-			`SELECT id, username, main_planet_id, alloys FROM users WHERE id = $1`, userID).
-			Scan(&id, &username, &mainPlanetID, &alloys)
+			`SELECT id, username, main_planet_id, alliance_id, alliance_rank_id, alloys, auth_level, banned,
+				command_points, commander_until, cosmetic_skin, talent_faction, medals FROM users WHERE id = $1`, userID).
+			Scan(&id, &username, &mainPlanetID, &allianceID, &allianceRankID, &alloys, &authLevel, &banned,
+				&commandPoints, &commanderUntil, &cosmeticSkin, &talentFaction, &medalsRaw)
 		if err != nil {
 			http.Error(w, "Usuario no encontrado", http.StatusNotFound)
 			return
 		}
+		commanderActive := commanderUntil != nil && commanderUntil.After(time.Now())
+		var medals []string
+		_ = json.Unmarshal([]byte(medalsRaw), &medals)
+		if medals == nil {
+			medals = []string{}
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{
-			"id":             id,
-			"username":       username,
-			"main_planet_id": mainPlanetID,
-			"alloys":         alloys,
+			"id":               id,
+			"username":         username,
+			"main_planet_id":   mainPlanetID,
+			"alliance_id":      allianceID,
+			"alliance_rank_id": allianceRankID,
+			"alloys":           alloys,
+			"auth_level":       authLevel,
+			"banned":           banned,
+			"command_points":   commandPoints,
+			"commander_active": commanderActive,
+			"commander_until":  commanderUntil,
+			"cosmetic_skin":    cosmeticSkin,
+			"talent_faction":   talentFaction,
+			"medals":           medals,
 		})
 	}
 }
@@ -130,8 +158,9 @@ func GetPlanetHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 
 		var user models.User
 		err = dbpool.QueryRow(ctx, `SELECT energy_tech, metal_proc_tech, crystal_proc_tech,
-			deuterium_proc_tech FROM users WHERE id = $1`, userID).
-			Scan(&user.EnergyTech, &user.MetalProcTech, &user.CrystalProcTech, &user.DeuteriumProcTech)
+			deuterium_proc_tech, officers, talent_faction, talent_active_until FROM users WHERE id = $1`, userID).
+			Scan(&user.EnergyTech, &user.MetalProcTech, &user.CrystalProcTech, &user.DeuteriumProcTech, &user.Officers,
+				&user.TalentFaction, &user.TalentActiveUntil)
 		if err != nil {
 			http.Error(w, "Error al consultar las tecnologías del usuario", http.StatusInternalServerError)
 			return

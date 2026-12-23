@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/auth"
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/config"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/construction"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/models"
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/officier"
 	"github.com/gorilla/mux"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -23,8 +26,7 @@ type HangarItem struct {
 	DueAt     time.Time `json:"due_at"`
 }
 
-// maxHangarQueue limita la cola del astillero.
-const maxHangarQueue = 10
+// maxHangarQueue se toma de config.SettingsSnapshot().MaxElementsShips.
 
 // ParseHangarQueue decodifica la cola del astillero almacenada en el planeta.
 func ParseHangarQueue(raw *string) ([]HangarItem, error) {
@@ -52,10 +54,23 @@ func encodeHangarQueue(queue []HangarItem) (*string, error) {
 }
 
 // hangarTimeOptions toma los edificios del planeta que aceleran el astillero.
-func hangarTimeOptions(p *models.Planet) construction.TimeOptions {
-	opts := construction.DefaultTimeOptions()
+func hangarTimeOptions(p *models.Planet, u *models.User) construction.TimeOptions {
+	s := config.SettingsSnapshot()
+	opts := construction.TimeOptions{
+		GameSpeed:       s.GameSpeed,
+		MinBuildTime:    time.Duration(s.MinBuildTime) * time.Second,
+		BuildTimeFactor: 1,
+	}
 	opts.Hangar = p.Hangar
 	opts.NanoFactory = p.NanoFactory
+	if u != nil {
+		b := officier.Compute(parseOfficers(u.Officers))
+		factor := math.Max(0.1, 1-b.BuildTimeBonus-b.DefenseTimeBonus)
+		if u.TalentFaction != nil && *u.TalentFaction == "mando" {
+			factor = math.Max(0.1, factor*0.85)
+		}
+		opts.BuildTimeFactor = factor
+	}
 	return opts
 }
 
@@ -103,9 +118,18 @@ func ShipyardHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, "Nave o defensa inválida", http.StatusBadRequest)
 			return
 		}
-		if req.Count <= 0 || req.Count > 100000 {
+		s := config.SettingsSnapshot()
+		if req.Count <= 0 || req.Count > s.MaxFleetPerBuild {
 			http.Error(w, "Cantidad inválida", http.StatusBadRequest)
 			return
+		}
+
+		if s := config.SettingsSnapshot(); s.EraEnabled {
+			era, _, _ := currentEra(ctx, dbpool)
+			if allowed, reason := eraAllowsElement(era, element.ID); !allowed {
+				http.Error(w, "Bloqueado por la era actual: "+reason, http.StatusForbidden)
+				return
+			}
 		}
 
 		tx, err := dbpool.Begin(ctx)
@@ -154,9 +178,32 @@ func ShipyardHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if len(queue) >= maxHangarQueue {
+		if len(queue) >= config.SettingsSnapshot().MaxElementsShips {
 			http.Error(w, "La cola del astillero está llena", http.StatusConflict)
 			return
+		}
+
+		if element.ID == 502 || element.ID == 503 {
+			// getMaxConstructibleRockets del original: 502 ocupa 1 hueco, 503 ocupa 2.
+			s := config.SettingsSnapshot()
+			max := int64(planet.MissileSilo) * 10 * int64(math.Max(1, math.Floor(s.SiloFactor)))
+			counts, _ := ParseCounts(planet.Ships)
+			used := counts[502] + 2*counts[503]
+			for _, q := range queue {
+				if q.ElementID == 502 {
+					used += q.Count
+				} else if q.ElementID == 503 {
+					used += 2 * q.Count
+				}
+			}
+			need := req.Count
+			if element.ID == 503 {
+				need *= 2
+			}
+			if used+need > max {
+				http.Error(w, "Límite de misiles del silo alcanzado", http.StatusConflict)
+				return
+			}
 		}
 
 		price := totalPrice(element, req.Count)
@@ -168,7 +215,7 @@ func ShipyardHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 		planet.Crystal -= price.Crystal
 		planet.Deuterium -= price.Deuterium
 
-		duration := construction.BuildTime(element, price, hangarTimeOptions(&planet))
+		duration := construction.BuildTime(element, price, hangarTimeOptions(&planet, &user))
 
 		dueAt := time.Now().Add(duration)
 		if n := len(queue); n > 0 {
@@ -193,7 +240,7 @@ func ShipyardHandler(dbpool *pgxpool.Pool) http.HandlerFunc {
 
 		if len(queue) == 1 {
 			_, err = tx.Exec(ctx, `INSERT INTO events (user_id, planet_id, type, payload, due_at)
-				VALUES ($1, $2, 'shipyard', jsonb_build_object('element_id', $3, 'count', $4), $5)`,
+				VALUES ($1, $2, 'shipyard', jsonb_build_object('element_id', $3::int, 'count', $4::bigint), $5)`,
 				userID, planet.ID, element.ID, req.Count, dueAt)
 			if err != nil {
 				http.Error(w, "Error al programar la construcción", http.StatusInternalServerError)
@@ -248,8 +295,14 @@ func completeShipyard(ctx context.Context, tx pgx.Tx, ev *gameEvent) (*WebSocket
 	}
 	if element.Kind == construction.Ship {
 		ships[payload.ElementID] += payload.Count
+		if err := upsertRecord(ctx, tx, ev.UserID, payload.ElementID, ships[payload.ElementID]); err != nil {
+			return nil, err
+		}
 	} else {
 		defenses[payload.ElementID] += payload.Count
+		if err := upsertRecord(ctx, tx, ev.UserID, payload.ElementID, defenses[payload.ElementID]); err != nil {
+			return nil, err
+		}
 	}
 	shipsJSON, err := EncodeCounts(ships)
 	if err != nil {
@@ -259,6 +312,12 @@ func completeShipyard(ctx context.Context, tx pgx.Tx, ev *gameEvent) (*WebSocket
 	if err != nil {
 		return nil, err
 	}
+
+	var officersRaw string
+	if err := tx.QueryRow(ctx, `SELECT officers FROM users WHERE id = $1`, ev.UserID).Scan(&officersRaw); err != nil {
+		return nil, err
+	}
+	owner := &models.User{Officers: officersRaw}
 
 	queue, err := ParseHangarQueue(planet.HangarQueue)
 	if err != nil {
@@ -271,10 +330,10 @@ func completeShipyard(ctx context.Context, tx pgx.Tx, ev *gameEvent) (*WebSocket
 		next := queue[0]
 		if nextElement, ok := construction.Get(next.ElementID); ok {
 			price := totalPrice(nextElement, next.Count)
-			next.DueAt = time.Now().Add(construction.BuildTime(nextElement, price, hangarTimeOptions(&planet)))
+			next.DueAt = time.Now().Add(construction.BuildTime(nextElement, price, hangarTimeOptions(&planet, owner)))
 			queue[0] = next
 			if _, err := tx.Exec(ctx, `INSERT INTO events (user_id, planet_id, type, payload, due_at)
-				VALUES ($1, $2, 'shipyard', jsonb_build_object('element_id', $3, 'count', $4), $5)`,
+				VALUES ($1, $2, 'shipyard', jsonb_build_object('element_id', $3::int, 'count', $4::bigint), $5)`,
 				ev.UserID, planet.ID, next.ElementID, next.Count, next.DueAt); err != nil {
 				return nil, err
 			}

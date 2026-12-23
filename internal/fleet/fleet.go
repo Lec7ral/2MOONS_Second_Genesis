@@ -67,6 +67,8 @@ var Ships = map[int]ShipSpec{
 	218: {218, "star_crasher", 10, 3, 10000, 10000, 50000000, 35000000, 2000000},
 	219: {219, "giga_recykler", 7500, 3, 300, 300, 200000000, 1, 1000},
 	220: {220, "dm_ship", 100, 3, 100000, 100000, 6000000, 5, 50000},
+	502: {502, "interceptor_misil", 10000, 3, 0, 0, 0, 1, 1},
+	503: {503, "interplanetary_misil", 10000, 3, 0, 0, 0, 12000, 1},
 }
 
 // Defenses replica las defensas y misiles del 2Moons original (401-411).

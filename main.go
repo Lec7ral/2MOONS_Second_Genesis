@@ -18,7 +18,10 @@ import (
 func main() {
 	fmt.Println("--- 2MOONS: Second Genesis Server ---")
 	ctx := context.Background()
-	cfg := config.Load()
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	// Conectar a Redis
 	if _, err := cache.Connect(ctx, cfg); err != nil {
@@ -35,10 +38,16 @@ func main() {
 	// Clave de firma de los JWT
 	auth.JwtKey = []byte(cfg.JWTSecret)
 
-	// Preparar los objetivos PVE ("El Frente Fronterizo")
-	if err := game.EnsurePveTargets(ctx, dbpool); err != nil {
-		log.Printf("No se pudieron preparar los objetivos PVE: %v", err)
+	// Cargar configuración editable y asegurar la cuenta de administración
+	if err := config.LoadSettings(ctx, dbpool); err != nil {
+		log.Fatalf("No se pudo cargar la configuración del servidor: %v", err)
 	}
+	if err := auth.EnsureAdminUser(ctx, dbpool); err != nil {
+		log.Fatalf("No se pudo crear el usuario admin: %v", err)
+	}
+
+	// Preparar y mantener los objetivos PVE ("El Frente Fronterizo")
+	go game.StartPveMaintainer(ctx, dbpool)
 
 	// Crear e iniciar el Hub de WebSockets
 	hub := ws.NewHub()
@@ -49,6 +58,8 @@ func main() {
 
 	// Iniciar el worker de eventos (colas de construcción, investigaciones, flotas...)
 	go game.StartEventWorker(ctx, dbpool, hub)
+	go game.StartCleanerWorker(ctx, dbpool)
+	go game.StartCronWorker(ctx, dbpool)
 
 	fmt.Println("\n¡Entorno de desarrollo listo!")
 

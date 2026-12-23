@@ -3,6 +3,7 @@ package ws
 import (
 	"log"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -18,9 +19,14 @@ type Client struct {
 }
 
 // Send envía un mensaje de texto al cliente de forma segura entre goroutines.
+// Un deadline evita que un cliente lento bloquee el ticker y el Hub.
 func (c *Client) Send(message []byte) error {
 	c.sendMu.Lock()
 	defer c.sendMu.Unlock()
+	if err := c.Conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return err
+	}
+	defer c.Conn.SetWriteDeadline(time.Time{})
 	return c.Conn.WriteMessage(websocket.TextMessage, message)
 }
 

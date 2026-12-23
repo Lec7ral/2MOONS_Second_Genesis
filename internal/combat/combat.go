@@ -103,13 +103,29 @@ func NewSide(units map[int]int64) Side {
 
 // Config ajusta la resolución de la batalla.
 type Config struct {
-	MaxRounds    int
-	DebrisFactor float64
+	MaxRounds           int
+	DebrisFactor        float64 // factor por defecto (compatibilidad con tests)
+	DebrisFactorFleet   float64 // Fleet_Cdr / 100
+	DebrisFactorDefense float64 // Defs_Cdr / 100
 }
 
 // DefaultConfig reproduce los valores habituales del original.
 func DefaultConfig() Config {
-	return Config{MaxRounds: 6, DebrisFactor: 0.3}
+	return Config{MaxRounds: 6, DebrisFactor: 0.3, DebrisFactorFleet: 0.3, DebrisFactorDefense: 0.3}
+}
+
+func (c Config) fleetDebrisFactor() float64 {
+	if c.DebrisFactorFleet > 0 {
+		return c.DebrisFactorFleet
+	}
+	return c.DebrisFactor
+}
+
+func (c Config) defenseDebrisFactor() float64 {
+	if c.DebrisFactorDefense > 0 || c.DebrisFactorFleet > 0 {
+		return c.DebrisFactorDefense
+	}
+	return c.DebrisFactor
 }
 
 // Debris son los escombros generados por un bando.
@@ -180,8 +196,8 @@ func Resolve(attacker, defender Side, cfg Config, rng *rand.Rand) Result {
 	}
 	result.AttackerLost = lostCounts(initialAtt, result.AttackerSurvivors)
 	result.DefenderLost = lostCounts(initialDef, result.DefenderSurvivors)
-	result.AttackerDebris = debris(result.AttackerLost, cfg.DebrisFactor)
-	result.DefenderDebris = debris(result.DefenderLost, cfg.DebrisFactor)
+	result.AttackerDebris = debris(result.AttackerLost, cfg.fleetDebrisFactor())
+	result.DefenderDebris = debris(result.DefenderLost, cfg.defenseDebrisFactor())
 	return result
 }
 

@@ -7,16 +7,20 @@ import (
 	"log"
 	"math"
 	"math/rand"
+	"strconv"
 	"time"
 
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/colonize"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/combat"
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/config"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/expedition"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/fleet"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/models"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/moon"
+	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/officier"
 	"github.com/Lec7ral/2MOONS_Second_Genesis/internal/spy"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // fleetRow son los datos de una flota en vuelo.
@@ -34,6 +38,8 @@ type fleetRow struct {
 	Deuterium      float64
 	DepartureAt    time.Time
 	ArrivalAt      time.Time
+	ReturnDuration *float64
+	FleetGroup     *int64
 }
 
 // completeFleetArrival resuelve la misión en el destino y programa el regreso.
@@ -47,11 +53,11 @@ func completeFleetArrival(ctx context.Context, tx pgx.Tx, ev *gameEvent) (*WebSo
 
 	var f fleetRow
 	err := tx.QueryRow(ctx, `SELECT id, user_id, start_planet_id, target_galaxy, target_system,
-		target_position, mission, ships, metal, crystal, deuterium, departure_at, arrival_at
+		target_position, mission, ships, metal, crystal, deuterium, departure_at, arrival_at, return_duration, fleet_group
 		FROM fleets WHERE id = $1 AND status = 'outbound' FOR UPDATE`, payload.FleetID).
 		Scan(&f.ID, &f.UserID, &f.StartPlanetID, &f.TargetGalaxy, &f.TargetSystem,
 			&f.TargetPosition, &f.Mission, &f.Ships, &f.Metal, &f.Crystal, &f.Deuterium,
-			&f.DepartureAt, &f.ArrivalAt)
+			&f.DepartureAt, &f.ArrivalAt, &f.ReturnDuration, &f.FleetGroup)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil // flota ya procesada o eliminada
 	}
@@ -62,13 +68,22 @@ func completeFleetArrival(ctx context.Context, tx pgx.Tx, ev *gameEvent) (*WebSo
 	var message *WebSocketMessage
 
 	switch f.Mission {
-	case MissionAttack, MissionDestroy:
+	case MissionAttack, MissionACS, MissionDestroy:
 		msg, destroyed, err := resolveAttack(ctx, tx, &f)
 		if err != nil {
 			return nil, err
 		}
 		if destroyed {
 			return msg, nil // sin naves no hay regreso
+		}
+		message = msg
+	case MissionFoundDM:
+		msg, destroyed, err := resolveFoundDM(ctx, tx, &f)
+		if err != nil {
+			return nil, err
+		}
+		if destroyed {
+			return msg, nil
 		}
 		message = msg
 	case MissionSpy:
@@ -89,7 +104,7 @@ func completeFleetArrival(ctx context.Context, tx pgx.Tx, ev *gameEvent) (*WebSo
 			return msg, nil
 		}
 		message = msg
-	case MissionDeploy:
+	case MissionDeploy, MissionStay:
 		msg, destroyed, err := resolveDeploy(ctx, tx, &f)
 		if err != nil {
 			return nil, err
@@ -100,6 +115,15 @@ func completeFleetArrival(ctx context.Context, tx pgx.Tx, ev *gameEvent) (*WebSo
 		message = msg
 	case MissionRecycle:
 		msg, destroyed, err := resolveRecycle(ctx, tx, &f)
+		if err != nil {
+			return nil, err
+		}
+		if destroyed {
+			return msg, nil
+		}
+		message = msg
+	case MissionMIP:
+		msg, destroyed, err := resolveMIP(ctx, tx, &f)
 		if err != nil {
 			return nil, err
 		}
@@ -146,14 +170,18 @@ func completeFleetArrival(ctx context.Context, tx pgx.Tx, ev *gameEvent) (*WebSo
 		}
 	}
 
-	// Regreso con la misma duración que la ida.
-	returnAt := time.Now().Add(f.ArrivalAt.Sub(f.DepartureAt))
+	// Regreso con la duración de ida, o con la duración ajustada por una expedición.
+	returnSeconds := f.ArrivalAt.Sub(f.DepartureAt).Seconds()
+	if f.ReturnDuration != nil && *f.ReturnDuration > 0 {
+		returnSeconds = *f.ReturnDuration
+	}
+	returnAt := time.Now().Add(time.Duration(returnSeconds * float64(time.Second)))
 	if _, err := tx.Exec(ctx, `UPDATE fleets SET status = 'returning', return_at = $1 WHERE id = $2`,
 		returnAt, f.ID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO events (user_id, planet_id, type, payload, due_at)
-		VALUES ($1, $2, 'fleet_return', jsonb_build_object('fleet_id', $3), $4)`,
+		VALUES ($1, $2, 'fleet_return', jsonb_build_object('fleet_id', $3::bigint), $4)`,
 		f.UserID, f.StartPlanetID, f.ID, returnAt); err != nil {
 		return nil, err
 	}
@@ -161,16 +189,21 @@ func completeFleetArrival(ctx context.Context, tx pgx.Tx, ev *gameEvent) (*WebSo
 	return message, nil
 }
 
-// loadCombatTechs devuelve las tecnologías que afectan al combate de un usuario.
-func loadCombatTechs(ctx context.Context, tx pgx.Tx, userID int64) (military, defence, shield int, err error) {
-	err = tx.QueryRow(ctx, `SELECT military_tech, defence_tech, shield_tech FROM users WHERE id = $1`, userID).
-		Scan(&military, &defence, &shield)
+// loadCombatTechs devuelve las tecnologías y el bono de oficiales que afectan al combate.
+func loadCombatTechs(ctx context.Context, tx pgx.Tx, userID int64) (military, defence, shield int, attackBonus float64, err error) {
+	var officersRaw string
+	err = tx.QueryRow(ctx, `SELECT military_tech, defence_tech, shield_tech, officers FROM users WHERE id = $1`, userID).
+		Scan(&military, &defence, &shield, &officersRaw)
+	if err != nil {
+		return
+	}
+	attackBonus = officier.Compute(parseOfficers(officersRaw)).AttackBonus
 	return
 }
 
-func applyCombatTechs(side *combat.Side, military, defence, shield int) {
-	side.Weapons = 1 + 0.1*float64(military)
-	side.Shields = 1 + 0.1*float64(defence)
+func applyCombatTechs(side *combat.Side, military, defence, shield int, bonus float64) {
+	side.Weapons = 1 + 0.1*float64(military) + bonus
+	side.Shields = 1 + 0.1*float64(defence) + bonus
 	side.Armour = 1 + 0.1*float64(shield)
 }
 
@@ -199,6 +232,56 @@ func resolveAttack(ctx context.Context, tx pgx.Tx, f *fleetRow) (*WebSocketMessa
 	if err != nil {
 		return nil, false, err
 	}
+	// ACS: combina todas las flotas del grupo en una sola batalla y elimina el
+	// grupo, igual que MissionCaseAttack del original. Los supervivientes
+	// regresan con la flota que resolvió el ataque.
+	// ponytail: los supervivientes de flotas aliadas se consolidan en la flota
+	// que dispara la resolución; repartirlos por flota si se necesita.
+	acsGroup := int64(0)
+	if f.Mission == MissionACS && f.FleetGroup != nil {
+		acsGroup = *f.FleetGroup
+		groupRows, err := tx.Query(ctx, `SELECT id, ships, metal, crystal, deuterium FROM fleets
+			WHERE fleet_group = $1 AND id <> $2 AND status = 'outbound' FOR UPDATE`, acsGroup, f.ID)
+		if err != nil {
+			return nil, false, err
+		}
+		var otherIDs []int64
+		for groupRows.Next() {
+			var otherID int64
+			var otherShips string
+			var om, oc, od float64
+			if err := groupRows.Scan(&otherID, &otherShips, &om, &oc, &od); err != nil {
+				groupRows.Close()
+				return nil, false, err
+			}
+			parsed, err := ParseCounts(otherShips)
+			if err != nil {
+				groupRows.Close()
+				return nil, false, err
+			}
+			attackerShips = MergeCounts(attackerShips, parsed)
+			f.Metal += om
+			f.Crystal += oc
+			f.Deuterium += od
+			otherIDs = append(otherIDs, otherID)
+		}
+		groupRows.Close()
+		for _, otherID := range otherIDs {
+			if _, err := tx.Exec(ctx, `UPDATE fleets SET status = 'done' WHERE id = $1`, otherID); err != nil {
+				return nil, false, err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM events WHERE type = 'fleet_arrive'
+				AND payload->>'fleet_id' = $1`, strconv.FormatInt(otherID, 10)); err != nil {
+				return nil, false, err
+			}
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM fleet_groups WHERE id = $1`, acsGroup); err != nil {
+			return nil, false, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE fleets SET fleet_group = NULL WHERE id = $1`, f.ID); err != nil {
+			return nil, false, err
+		}
+	}
 	defenderShips, err := ParseCounts(target.Ships)
 	if err != nil {
 		return nil, false, err
@@ -208,23 +291,29 @@ func resolveAttack(ctx context.Context, tx pgx.Tx, f *fleetRow) (*WebSocketMessa
 		return nil, false, err
 	}
 
-	attackerMilitary, attackerDefence, attackerShield, err := loadCombatTechs(ctx, tx, f.UserID)
+	attackerMilitary, attackerDefence, attackerShield, attackerBonus, err := loadCombatTechs(ctx, tx, f.UserID)
 	if err != nil {
 		return nil, false, err
 	}
-	defenderMilitary, defenderDefence, defenderShield, err := loadCombatTechs(ctx, tx, target.UserID)
+	defenderMilitary, defenderDefence, defenderShield, defenderBonus, err := loadCombatTechs(ctx, tx, target.UserID)
 	if err != nil {
 		return nil, false, err
 	}
 
 	attackerSide := combat.NewSide(attackerShips)
-	applyCombatTechs(&attackerSide, attackerMilitary, attackerDefence, attackerShield)
+	applyCombatTechs(&attackerSide, attackerMilitary, attackerDefence, attackerShield, attackerBonus)
 
 	defenderSide := combat.NewSide(MergeCounts(defenderShips, defenderDefenses))
-	applyCombatTechs(&defenderSide, defenderMilitary, defenderDefence, defenderShield)
+	applyCombatTechs(&defenderSide, defenderMilitary, defenderDefence, defenderShield, defenderBonus)
 
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
-	result := combat.Resolve(attackerSide, defenderSide, combat.DefaultConfig(), rng)
+	cs := config.SettingsSnapshot()
+	combatCfg := combat.Config{
+		MaxRounds:           6,
+		DebrisFactorFleet:   cs.FleetCdr / 100,
+		DebrisFactorDefense: cs.DefsCdr / 100,
+	}
+	result := combat.Resolve(attackerSide, defenderSide, combatCfg, rng)
 
 	// Separar supervivientes del defensor en naves y defensas.
 	survivorShips := make(map[int]int64)
@@ -275,10 +364,11 @@ func resolveAttack(ctx context.Context, tx pgx.Tx, f *fleetRow) (*WebSocketMessa
 	}
 
 	// Luna: puede formarse tras una batalla en un planeta.
+	s := config.SettingsSnapshot()
 	moonChance := 0.0
 	var createdMoonID int64
-	if f.Mission == MissionAttack && target.IDLuna == nil && !target.IsMoon {
-		moonChance = moon.CreateChance(debrisMetal+debrisCrystal, moon.DefaultFactor, moon.DefaultMaxChance)
+	if s.DebrisMoon && (f.Mission == MissionAttack || f.Mission == MissionACS) && target.IDLuna == nil && !target.IsMoon {
+		moonChance = moon.CreateChance(debrisMetal+debrisCrystal, s.MoonFactor, s.MoonChance)
 		if float64(rng.Intn(100)+1) <= moonChance {
 			moonDiameter := moon.Diameter(moonChance, rng)
 			err = tx.QueryRow(ctx, `INSERT INTO planets
@@ -352,6 +442,7 @@ func resolveAttack(ctx context.Context, tx pgx.Tx, f *fleetRow) (*WebSocketMessa
 		"fleet_destroyed":      attackerFleetDestroyed,
 		"pve_alloys":           pveAlloys,
 		"pve_respawn_at":       pveRespawnAt,
+		"acs_group":            acsGroup,
 	}
 	message := &WebSocketMessage{Type: "attack_resolved", Payload: payload}
 
@@ -367,6 +458,33 @@ func resolveAttack(ctx context.Context, tx pgx.Tx, f *fleetRow) (*WebSocketMessa
 	if _, err := tx.Exec(ctx, `INSERT INTO reports (user_id, type, planet_id, payload)
 		VALUES ($1, 'battle', $2, $3)`, f.UserID, reportPlanetID, string(reportJSON)); err != nil {
 		return nil, false, err
+	}
+
+	// Salón de batalla (topkb): solo ataques a planeta, con unidades perdidas.
+	if f.Mission == MissionAttack || f.Mission == MissionACS {
+		var attackerName, defenderName string
+		_ = tx.QueryRow(ctx, `SELECT username FROM users WHERE id = $1`, f.UserID).Scan(&attackerName)
+		_ = tx.QueryRow(ctx, `SELECT username FROM users WHERE id = $1`, target.UserID).Scan(&defenderName)
+		var lostUnits int64
+		for _, n := range result.AttackerLost {
+			lostUnits += n
+		}
+		for _, n := range result.DefenderLost {
+			lostUnits += n
+		}
+		resultChar := "l"
+		switch result.Winner {
+		case "attacker":
+			resultChar = "w"
+		case "draw":
+			resultChar = "r"
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO battle_hall
+			(attacker_id, attacker_name, defender_id, defender_name, target_planet_id, units, result)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			f.UserID, attackerName, target.UserID, defenderName, target.ID, float64(lostUnits), resultChar); err != nil {
+			return nil, false, err
+		}
 	}
 
 	if len(result.AttackerSurvivors) == 0 || attackerFleetDestroyed {
@@ -475,7 +593,7 @@ func resolveSpy(ctx context.Context, tx pgx.Tx, f *fleetRow) (*WebSocketMessage,
 		return nil, false, err
 	}
 	// Coste de cristal de las sondas (1000) por el factor de escombros.
-	probeDebris := 1000 * float64(probes) * combat.DefaultConfig().DebrisFactor
+	probeDebris := 1000 * float64(probes) * (config.SettingsSnapshot().FleetCdr / 100)
 	if _, err := tx.Exec(ctx, `UPDATE planets SET debris_crystal = debris_crystal + $1 WHERE id = $2`,
 		probeDebris, target.ID); err != nil {
 		return nil, false, err
@@ -543,6 +661,13 @@ func resolveColonization(ctx context.Context, tx pgx.Tx, f *fleetRow) (*WebSocke
 		f.UserID, f.TargetGalaxy, f.TargetSystem, f.TargetPosition,
 		tempMax-40, tempMax, f.Metal, f.Crystal, f.Deuterium).Scan(&planetID)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return &WebSocketMessage{Type: "colonization_failed", Payload: map[string]interface{}{
+				"fleet_id": f.ID,
+				"reason":   "la posición ya está ocupada",
+			}}, false, nil
+		}
 		return nil, false, err
 	}
 
@@ -594,10 +719,11 @@ func resolveColonization(ctx context.Context, tx pgx.Tx, f *fleetRow) (*WebSocke
 // resolveDeploy mueve naves y carga de forma permanente a otro planeta propio.
 // Devuelve si la flota terminó (no vuelve).
 func resolveDeploy(ctx context.Context, tx pgx.Tx, f *fleetRow) (*WebSocketMessage, bool, error) {
+	// La pertenencia/alianza del destino se validó al enviar la flota.
 	var targetID int64
 	err := tx.QueryRow(ctx, `SELECT id FROM planets WHERE galaxy = $1 AND system = $2
-		AND position = $3 AND planet_type = 1 AND user_id = $4`,
-		f.TargetGalaxy, f.TargetSystem, f.TargetPosition, f.UserID).Scan(&targetID)
+		AND position = $3 AND planet_type = 1`,
+		f.TargetGalaxy, f.TargetSystem, f.TargetPosition).Scan(&targetID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &WebSocketMessage{Type: "deployment_failed", Payload: map[string]interface{}{
 			"fleet_id": f.ID,
@@ -743,7 +869,12 @@ func resolveExpedition(ctx context.Context, tx pgx.Tx, f *fleetRow) (*WebSocketM
 		Capacity:  capacity,
 		TopPoints: 0,
 	}, rng)
+	return applyExpeditionOutcome(ctx, tx, f, fleetShips, outcome)
+}
 
+// applyExpeditionOutcome aplica el resultado de una expedición a la flota.
+func applyExpeditionOutcome(ctx context.Context, tx pgx.Tx, f *fleetRow,
+	fleetShips map[int]int64, outcome expedition.Outcome) (*WebSocketMessage, bool, error) {
 	payload := map[string]interface{}{
 		"fleet_id":      f.ID,
 		"result":        expeditionTypeNames[outcome.Type],
@@ -816,12 +947,147 @@ func resolveExpedition(ctx context.Context, tx pgx.Tx, f *fleetRow) (*WebSocketM
 		return message, true, nil
 	case expedition.TimeChange:
 		if outcome.ReturnFactor > 0 {
-			duration := f.ArrivalAt.Sub(f.DepartureAt)
-			f.DepartureAt = f.ArrivalAt.Add(-duration * outcome.ReturnFactor)
+			duration := f.ArrivalAt.Sub(f.DepartureAt).Seconds()
+			adjusted := duration * outcome.ReturnFactor
+			if _, err := tx.Exec(ctx, `UPDATE fleets SET return_duration = $1 WHERE id = $2`,
+				adjusted, f.ID); err != nil {
+				return nil, false, err
+			}
 		}
 	}
 
 	return message, false, nil
+}
+
+// resolveMIP resuelve un lanzamiento de misiles interplanetarios (503) con la
+// fórmula del original (calculateMIPAttack): los interceptores (502) del
+// defensor derriban misiles 1:1 y el ataque restante destruye defensas según
+// sus puntos de estructura. Extra: los misiles que impactan saquean recursos.
+func resolveMIP(ctx context.Context, tx pgx.Tx, f *fleetRow) (*WebSocketMessage, bool, error) {
+	ships, err := ParseCounts(f.Ships)
+	if err != nil {
+		return nil, false, err
+	}
+	missiles := ships[503]
+
+	var targetID, targetUserID int64
+	var defensesJSON, targetShipsJSON string
+	var metal, crystal, deuterium float64
+	var targetShieldTech int
+	err = tx.QueryRow(ctx, `SELECT p.id, p.user_id, p.defenses, p.ships, p.metal, p.crystal, p.deuterium, u.shield_tech
+		FROM planets p JOIN users u ON u.id = p.user_id
+		WHERE p.galaxy = $1 AND p.system = $2 AND p.position = $3 AND p.planet_type = 1 FOR UPDATE OF p`,
+		f.TargetGalaxy, f.TargetSystem, f.TargetPosition).
+		Scan(&targetID, &targetUserID, &defensesJSON, &targetShipsJSON, &metal, &crystal, &deuterium, &targetShieldTech)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if _, err := tx.Exec(ctx, `UPDATE fleets SET status = 'done' WHERE id = $1`, f.ID); err != nil {
+			return nil, false, err
+		}
+		return nil, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+
+	var attackerMilitaryTech int
+	if err := tx.QueryRow(ctx, `SELECT military_tech FROM users WHERE id = $1`, f.UserID).Scan(&attackerMilitaryTech); err != nil {
+		return nil, false, err
+	}
+
+	defenses, err := ParseCounts(defensesJSON)
+	if err != nil {
+		return nil, false, err
+	}
+	targetShips, err := ParseCounts(targetShipsJSON)
+	if err != nil {
+		return nil, false, err
+	}
+
+	// Interceptores del defensor: derriban misiles 1:1.
+	interceptors := targetShips[502]
+	intercepted := min(interceptors, missiles)
+	targetShips[502] -= intercepted
+	remaining := missiles - intercepted
+
+	destroyed := make(map[int]int64)
+	if remaining > 0 {
+		totalAttack := float64(remaining) * 12000 * (1 + 0.1*float64(attackerMilitaryTech))
+		// Objetivo primario por defecto: lanzamisiles (401), luego 401..411.
+		order := []int{401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411}
+		for _, id := range order {
+			count := defenses[id]
+			if count <= 0 {
+				continue
+			}
+			spec, ok := fleet.Defenses[id]
+			if !ok {
+				continue
+			}
+			structure := (spec.Metal + spec.Crystal) * (1 + 0.1*float64(targetShieldTech)) / 10
+			if structure <= 0 {
+				continue
+			}
+			take := min(int64(math.Floor(totalAttack/structure)), count)
+			if take > 0 {
+				defenses[id] -= take
+				destroyed[id] = take
+				totalAttack -= float64(take) * structure
+			}
+			if totalAttack <= 0 {
+				break
+			}
+		}
+	}
+
+	targetShipsOut, err := EncodeCounts(targetShips)
+	if err != nil {
+		return nil, false, err
+	}
+	defensesOut, err := EncodeCounts(defenses)
+	if err != nil {
+		return nil, false, err
+	}
+
+	// Extra respecto al original: botín de los misiles que impactan.
+	var lootMetal, lootCrystal, lootDeuterium float64
+	if remaining > 0 {
+		cap := 50000 * float64(remaining)
+		lootMetal = min(metal, cap)
+		lootCrystal = min(crystal, cap)
+		lootDeuterium = min(deuterium, cap)
+	}
+
+	if _, err := tx.Exec(ctx, `UPDATE planets SET ships = $1, defenses = $2, metal = metal - $3,
+		crystal = crystal - $4, deuterium = deuterium - $5 WHERE id = $6`,
+		targetShipsOut, defensesOut, lootMetal, lootCrystal, lootDeuterium, targetID); err != nil {
+		return nil, false, err
+	}
+	if lootMetal+lootCrystal+lootDeuterium > 0 {
+		if _, err := tx.Exec(ctx, `UPDATE planets SET metal = metal + $1, crystal = crystal + $2,
+			deuterium = deuterium + $3 WHERE id = $4`,
+			lootMetal, lootCrystal, lootDeuterium, f.StartPlanetID); err != nil {
+			return nil, false, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE fleets SET status = 'done' WHERE id = $1`, f.ID); err != nil {
+		return nil, false, err
+	}
+
+	payload := map[string]interface{}{
+		"fleet_id": f.ID, "target_planet_id": targetID,
+		"missiles": missiles, "intercepted": intercepted,
+		"defenses_destroyed": destroyed,
+		"loot":               map[string]float64{"metal": lootMetal, "crystal": lootCrystal, "deuterium": lootDeuterium},
+	}
+	reportJSON, err := json.Marshal(payload)
+	if err != nil {
+		return nil, false, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO reports (user_id, type, planet_id, payload)
+		VALUES ($1, 'mip', $2, $3)`, f.UserID, targetID, string(reportJSON)); err != nil {
+		return nil, false, err
+	}
+	return &WebSocketMessage{Type: "mip_result", Payload: payload}, true, nil
 }
 
 // completeFleetReturn devuelve las naves y la carga al planeta de origen.
